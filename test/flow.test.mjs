@@ -37,6 +37,32 @@ after(() => { if (dev) try { process.kill(-dev.pid); } catch {} hook?.close(); }
 
 const post = (path, body) => fetch(BASE + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
+test("channel image versions gate drafts and are deleted with the batch", async () => {
+  const fr = "https://api.memegen.link/images/wkh/Le_recrutement_de_juniors/Les_bo%C3%AEtes_tech/Pourquoi_on_n'arrive_plus_%C3%A0_trouver_de_seniors_~q.png?font=impact";
+  const en = "https://api.memegen.link/images/wkh/Junior_hiring/Tech_companies/Why_can't_we_find_any_seniors_~q.png?font=impact";
+  const response = await post("/api/batches", { date: "2026-11-30", items: [{ image_url: fr }] });
+  assert.equal(response.status, 201);
+  const batch = await response.json(), id = batch.items[0].id;
+  try {
+    await post("/me/judgments", { item_id: id, verdict: "funny_postable" });
+    const draft = `/api/to-post/${id}/draft`, image = `/api/to-post/${id}/image`;
+    assert.equal((await post(draft, { channel: "linkedin", text: "bonjour" })).status, 200);
+    assert.equal((await post(draft, { channel: "x", text: "hello" })).status, 422);
+    assert.equal((await (await fetch(BASE + "/api/to-post/drafts")).json()).drafts.length, 1);
+    let item = (await (await fetch(BASE + "/api/to-post")).json()).items[0];
+    assert.equal(item.lang, "fr"); assert.equal(item.images.x, null); assert.ok(item.images.linkedin);
+    assert.equal((await post(image, { channel: "x", image_url: fr, lang: "en" })).status, 422);
+    assert.equal((await post(image, { channel: "x", image_url: en })).status, 200);
+    assert.equal((await post(draft, { channel: "x", text: "hello" })).status, 200);
+    const drafts = (await (await fetch(BASE + "/api/to-post/drafts")).json()).drafts;
+    assert.notEqual(drafts[0].image_url, drafts[1].image_url);
+    assert.equal(drafts.find(d => d.channel === "x").source_url, en);
+    item = (await (await fetch(BASE + "/api/to-post")).json()).items[0];
+    assert.match(item.images.x, /-en$/);
+  } finally { assert.equal((await fetch(BASE + `/api/batches/${batch.batch_id}`, { method: "DELETE" })).status, 200); }
+  assert.equal((await fetch(BASE + `/api/img/${id}-en`)).status, 404);
+});
+
 test("pending count and oldest date follow the swipes", async () => {
   const get = async () => (await fetch(BASE + "/api/pending")).json();
   assert.deepEqual(await get(), { count: 0, oldest_date: null });
@@ -182,7 +208,7 @@ test("↗ memes land in the to-post list until used, even after a re-judgment", 
 
 test("drafts follow per-channel Buffer state and survive retained channels and re-judgments", async () => {
   const get = async (path) => (await fetch(BASE + path)).json();
-  const createdResponse = await post("/api/batches", { date: "2026-12-14", items: [{ image_url: IMAGE, title: "Draft", caption: "caption" }, { image_url: IMAGE, title: "Not postable" }, { image_url: IMAGE, title: "LinkedIn only" }] });
+  const createdResponse = await post("/api/batches", { date: "2026-12-14", items: [{ image_url: IMAGE, title: "Draft", caption: "caption", lang: "fr" }, { image_url: IMAGE, title: "Not postable" }, { image_url: IMAGE, title: "LinkedIn only" }] });
   assert.equal(createdResponse.status, 201);
   const batch = await createdResponse.json();
   const [id, nonPostable, onlyLi] = batch.items.map((item) => item.id);
@@ -211,6 +237,7 @@ test("drafts follow per-channel Buffer state and survive retained channels and r
     assert.equal(new Date(saved.draft_at).toISOString(), saved.draft_at);
     assert.deepEqual((await get("/api/to-post/drafts?state=pending_buffer")).drafts, [{ item_id: id, channel: "linkedin", state: "pending_buffer", text: "  first  ", draft_at: saved.draft_at, date: "2026-12-14", batch_id: batch.batch_id, title: "Draft", caption: "caption", image_url: `https://meme-train.havesomecode.io/api/img/${id}`, source_url: IMAGE }]);
     assert.equal((await post(draft, { channel: "linkedin", text: "updated" })).status, 200);
+    assert.equal((await post(`/api/to-post/${id}/image`, { channel: "x", image_url: IMAGE, lang: "en" })).status, 200);
     assert.equal((await post(draft, { channel: "x", text: "other channel" })).status, 200);
     assert.equal((await get("/api/to-post/drafts")).drafts.find((d) => d.channel === "linkedin").text, "updated");
     const put = (channels) => fetch(BASE + `/me/judgments/${id}/channels`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ channels }) });

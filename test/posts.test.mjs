@@ -51,7 +51,7 @@ test("a copywriter post arrives with its proposed visuals rendered as PNG", asyn
 });
 
 test("the copywriter can give its own visual content, and bad input is refused", async () => {
-  const own = await (await send("/api/posts", { text: "Mon pipeline", channel: "x", visuals: [{ template: "flow", data: { title: "Mon pipeline", steps: ["Idée", "Texte", "Visuel"] } }] })).json();
+  const own = await (await send("/api/posts", { text: "My pipeline", channel: "x", visuals: [{ template: "flow", data: { title: "My pipeline", steps: ["Idea", "Text", "Visual"] } }] })).json();
   assert.deepEqual(own.visuals.map((v) => [v.template, v.ratio, v.origin]), [["flow", "16:9", "copywriter"]]);
   assert.deepEqual(await pngSize(own.image_url), [1200, 675]);
   assert.equal((await send("/api/posts", { text: "", channel: "x" })).status, 400);
@@ -113,7 +113,7 @@ test("service API edits, visual selection and validation", async () => {
   const postRes = await send('/api/posts', invalid);
   assert.equal(postRes.status, 201);
   const post = await postRes.json();
-  const created = await (await send(`/api/posts/${post.id}/visuals`, { template: 'meme', data: { top: 'Avant', bottom: 'Après' }, reason: '  Bon   choix  ' })).json();
+  const created = await (await send(`/api/posts/${post.id}/visuals`, { template: 'meme', data: { top: 'Before', bottom: 'After' }, reason: '  Bon   choix  ' })).json();
   assert.equal(created.visuals.at(-1).origin, 'agent');
   assert.equal(created.visuals.at(-1).reason, 'Bon choix');
   assert.equal(created.visual_id, created.visuals.at(-1).id);
@@ -133,16 +133,37 @@ test("service API edits, visual selection and validation", async () => {
 });
 
 test("a validated meme becomes a post's visual without captions, and is used up once the post is in Buffer", async () => {
-  const batch = await (await send("/api/batches", { date: "2026-12-14", items: [{ image_url: "https://i.imgflip.com/1ur9b0.jpg", title: "Mème" }] })).json();
+  const batch = await (await send("/api/batches", { date: "2026-12-14", items: [{ image_url: "https://i.imgflip.com/1ur9b0.jpg", title: "Mème", lang: "en" }] })).json();
   const item = batch.items[0].id;
   await send("/me/judgments", { item_id: item, verdict: "funny_postable", channels: ["linkedin", "x"] });
-  const post = await (await send("/api/posts", { text: "Un post", channel: "x", visuals: [{ template: "meme", data: { image_item_id: item, title: "Le lien" }, reason: "Même idée que le post." }] })).json();
-  assert.deepEqual(post.visuals.map((v) => [v.origin, v.reason, v.data]), [["agent", "Même idée que le post.", { title: "Le lien", image_item_id: item }]]);
+  const post = await (await send("/api/posts", { text: "Un post", channel: "x", visuals: [{ template: "meme", data: { image_item_id: item, title: "The link" }, reason: "Même idée que le post." }] })).json();
+  assert.deepEqual(post.visuals.map((v) => [v.origin, v.reason, v.data]), [["agent", "Même idée que le post.", { title: "The link", image_item_id: item }]]);
   assert.deepEqual(await pngSize(post.image_url), [1200, 675]);
   await send(`/api/posts/${post.id}/validate`, { validated: true });
   assert.equal((await get("/api/to-post?channel=x")).items.length, 1);
   await send(`/api/posts/${post.id}/in-buffer`, {});
   assert.deepEqual((await get("/api/to-post")).items.map((i) => i.channels), [["linkedin"]]);
+});
+
+test("visual language is checked on submission and validation", async () => {
+  const french = { template: "meme", data: { top: "Le recrutement", bottom: "Les équipes" } };
+  assert.equal((await send("/api/posts", { text: "hello", channel: "x", visuals: [french] })).status, 400);
+  const made = await send("/api/posts", { text: "hello", channel: "x", visuals: [{ template: "meme", data: { top: "The team", bottom: "The code" } }] });
+  assert.equal(made.status, 201);
+  const post = await made.json();
+  assert.equal((await send(`/me/posts/${post.id}/visuals`, { template: "meme", ratio: "16:9", instruction: "titre : Le recrutement de l'équipe" })).status, 201);
+  const refused = await send(`/me/posts/${post.id}/validate`, { validated: true });
+  assert.equal(refused.status, 409);
+  assert.match((await refused.json()).error, /visuel est en français/);
+  assert.equal((await send(`/me/posts/${post.id}/validate`, { validated: false })).status, 200);
+  await send(`/me/posts/${post.id}/visual`, { visual_id: post.visual_id }, "PUT");
+  assert.equal((await send(`/me/posts/${post.id}/validate`, { validated: true })).status, 200);
+  const batch = await (await send("/api/batches", { date: "2026-11-29", items: [{ image_url: "https://i.imgflip.com/1ur9b0.jpg", lang: "fr" }] })).json();
+  try {
+    const res = await send("/api/posts", { text: "hello", channel: "x", visuals: [{ template: "meme", data: { image_item_id: batch.items[0].id } }] });
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error, /no image in the language/);
+  } finally { await fetch(BASE + `/api/batches/${batch.batch_id}`, { method: "DELETE" }); }
 });
 
 test("the page loads the feedback widget under a CSP limited to feedback and Turnstile", async () => {

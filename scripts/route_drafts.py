@@ -154,7 +154,7 @@ def choose_visual(text, channel):
             selected = next((v for v in post["visuals"] if v["id"] == post["visual_id"]), None)
             if selected and selected["data"].get("image_item_id"):
                 excluded.add(selected["data"]["image_item_id"])
-    memes = [{"image_item_id": i["item_id"], "title": i["title"], "caption": i["caption"], "words": words(i["source_url"]), "comment": i["comment"]} for i in items if i["item_id"] not in excluded]
+    memes = [{"image_item_id": i["item_id"], "title": i["title"], "caption": i["caption"], "words": words(i["source_url"]), "comment": i["comment"]} for i in items if i["item_id"] not in excluded and i["images"].get(channel) is not None]
     payload = {
         "channel": channel, "language": "français" if channel == "linkedin" else "English", "post": text, "templates": SCHEMAS,
         "judgments": [{**{k: f[k] for k in ("title", "caption", "verdict", "tags", "comment")}, "words": words(f["image_url"])} for f in feedback],
@@ -273,6 +273,11 @@ def prepare():
             continue
         buffer_channel, label, hour = CHANNELS[d["channel"]]
         key = f"{d['item_id']}:{d['channel']}"
+        if not d["image_url"]:
+            print(f"skip {key}: pas d'image dans la langue du canal", file=sys.stderr)
+            continue
+        image_path = urllib.parse.urlparse(d["image_url"]).path
+        image_key = image_path.rsplit("/", 1)[-1]
         st = state.get(key)
         if st and st.get("text") != d["text"]:
             if st.get("buffer_post_id"):
@@ -280,16 +285,16 @@ def prepare():
                 continue
             st = None  # Comm & X replaced the text before Buffer: new Notion page
         if not st:
-            img_link = f"{ORIGIN}/img/{d['item_id']}"  # Access-protected UI route: opens for Zacaria
+            img_link = f"{ORIGIN}/img/{image_key}"  # Access-protected UI route: opens for Zacaria
             page_id, page_url = create_page(d, label, img_link)
             st = state[key] = {"item_id": d["item_id"], "channel": d["channel"], "text": d["text"], "notion_page_id": page_id, "notion_url": page_url}
             save(state)
         if st.get("buffer_post_id"):
             continue  # Buffer done, only the in-buffer call failed: `done` again
-        if not st.get("image_path") or not Path(st["image_path"]).exists():
-            body, ctype = meme("GET", f"/api/img/{d['item_id']}", raw=True)
+        if not st.get("image_path") or not Path(st["image_path"]).exists() or Path(st["image_path"]).stem != image_key:
+            body, ctype = meme("GET", image_path, raw=True)
             IMG_DIR.mkdir(parents=True, exist_ok=True)
-            path = IMG_DIR / f"{d['item_id']}.{EXT.get(ctype.split(';')[0], 'png')}"
+            path = IMG_DIR / f"{image_key}.{EXT.get(ctype.split(';')[0], 'png')}"
             path.write_bytes(body)
             st["image_path"] = str(path)
             save(state)

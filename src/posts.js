@@ -1,5 +1,6 @@
 // Copywriter posts and their Blueprint Sombre visuals (see README « Posts et visuels »).
 import { HttpError, json, readJson } from "./http.js";
+import { channelLang, dataLang, imageKey } from "./lang.js";
 import { renderPng } from "./render.js";
 import { applyInstruction, buildSvg, extract, normalize, propose, RATIOS, ratioFor, TEMPLATES } from "./visuals.js";
 
@@ -29,7 +30,7 @@ export async function createPost(request, env) {
   let visuals;
   if (body.visuals !== undefined) {
     if (!Array.isArray(body.visuals) || body.visuals.length < 1 || body.visuals.length > 2) throw new HttpError(400, "visuals must hold 1 or 2 entries");
-    visuals = await Promise.all(body.visuals.map((v, i) => checkedVisual(env, v, `visuals[${i}]`, ratioFor(channel))));
+    visuals = await Promise.all(body.visuals.map((v, i) => checkedVisual(env, v, `visuals[${i}]`, ratioFor(channel), channel)));
   } else {
     visuals = propose(text, channel);
   }
@@ -94,11 +95,11 @@ export async function listVisualRequests(env, url) {
 
 // An agent answers a request with revised template data: new version, selected, request closed.
 export async function answerVisualRequest(request, env, requestId) {
-  const row = await env.DB.prepare("SELECT post_id, template, ratio, status FROM visual_requests WHERE id = ?").bind(requestId).first();
+  const row = await env.DB.prepare("SELECT r.post_id, r.template, r.ratio, r.status, p.channel FROM visual_requests r JOIN posts p ON p.id = r.post_id WHERE r.id = ?").bind(requestId).first();
   if (!row) throw new HttpError(404, "unknown request");
   if (row.status !== "pending") throw new HttpError(409, "request already answered");
   const body = await readJson(request);
-  const v = await checkedVisual(env, { template: body.template ?? row.template, ratio: body.ratio ?? row.ratio, data: body.data, reason: body.reason }, "body", row.ratio);
+  const v = await checkedVisual(env, { template: body.template ?? row.template, ratio: body.ratio ?? row.ratio, data: body.data, reason: body.reason }, "body", row.ratio, row.channel);
   const visualId = await addVisual(env, row.post_id, { ...v, origin: "agent" });
   const now = new Date().toISOString();
   await env.DB.batch([
@@ -118,7 +119,7 @@ export async function requestVisual(request, env, postId, forApi = false) {
   if (post.state !== "draft") throw new HttpError(409, "post already validated");
   const body = await readJson(request);
   if (forApi && body.data !== undefined) {
-    const v = await checkedVisual(env, body, "body", ratioFor(post.channel));
+    const v = await checkedVisual(env, body, "body", ratioFor(post.channel), post.channel);
     const visualId = await addVisual(env, postId, { ...v, origin: "agent" });
     await env.DB.prepare("UPDATE posts SET visual_id = ?, updated_at = ? WHERE id = ? AND state = 'draft'").bind(visualId, new Date().toISOString(), postId).run();
     return json(await postView(env, postId, true), 201);
@@ -163,9 +164,15 @@ export async function selectVisual(request, env, postId, forApi = false) {
 export async function validatePost(request, env, postId, forApi = false) {
   const body = await readJson(request);
   if (typeof body.validated !== "boolean") throw new HttpError(400, "validated must be a boolean");
-  const post = await env.DB.prepare("SELECT state FROM posts WHERE id = ?").bind(postId).first();
+  const post = await env.DB.prepare("SELECT p.state, p.channel, v.data FROM posts p LEFT JOIN post_visuals v ON v.id = p.visual_id WHERE p.id = ?").bind(postId).first();
   if (!post) throw new HttpError(404, "unknown post");
   if (post.state === "in_buffer") throw new HttpError(409, "post is already in Buffer");
+  if (body.validated && post.data) {
+    const data = JSON.parse(post.data), lang = dataLang(data), expected = channelLang(post.channel);
+    if ((lang && lang !== expected) || (data.image_item_id && !(await imageKey(env, data.image_item_id, post.channel)))) {
+      throw new HttpError(409, `le visuel est en ${expected === "en" ? "français" : "anglais"}, un post ${post.channel === "linkedin" ? "LinkedIn" : post.channel === "x" ? "X" : post.channel} est en ${expected === "en" ? "anglais" : "français"} : choisis ou demande une autre version`);
+    }
+  }
   const now = new Date().toISOString();
   await env.DB.prepare("UPDATE posts SET state = ?, validated_at = ?, updated_at = ? WHERE id = ?")
     .bind(body.validated ? "pending_buffer" : "draft", body.validated ? now : null, now, postId).run();
@@ -207,16 +214,23 @@ async function knownChannel(env, channel) {
   return channel;
 }
 
-async function checkedVisual(env, v, where, defaultRatio) {
+async function checkedVisual(env, v, where, defaultRatio, channel) {
   if (!v || !TEMPLATES.includes(v.template)) throw new HttpError(400, `${where}.template must be one of ${TEMPLATES.join(", ")}`);
   const ratio = v.ratio ?? defaultRatio;
   if (!RATIOS[ratio]) throw new HttpError(400, `${where}.ratio must be one of ${Object.keys(RATIOS).join(", ")}`);
   const data = normalize(v.template, v.data);
   if (!data || (v.data?.image_item_id !== undefined && !data.image_item_id)) throw new HttpError(400, `${where}.data does not fit the ${v.template} template`);
   if (data.image_item_id) {
-    const obj = await env.IMAGES.head(data.image_item_id);
+    const item = await env.DB.prepare("SELECT content_type FROM items WHERE id = ?").bind(data.image_item_id).first();
+    if (!item) throw new HttpError(400, `${where}.data.image_item_id not found or unsupported`);
+    const key = await imageKey(env, data.image_item_id, channel);
+    if (!key && !["image/png", "image/jpeg"].includes(item.content_type)) throw new HttpError(400, `${where}.data.image_item_id not found or unsupported`);
+    if (!key) throw new HttpError(400, `${where}.data.image_item_id has no image in the language of ${channel}`);
+    const obj = await env.IMAGES.head(key);
     if (!obj || !["image/png", "image/jpeg"].includes(obj.httpMetadata?.contentType)) throw new HttpError(400, `${where}.data.image_item_id not found or unsupported`);
   }
+  const lang = dataLang(data);
+  if (lang && lang !== channelLang(channel)) throw new HttpError(400, `${where}.data is in ${lang === "fr" ? "French" : "English"}; ${channel} visuals are in ${channelLang(channel) === "fr" ? "French" : "English"}`);
   if (v.reason !== undefined && typeof v.reason !== "string") throw new HttpError(400, `${where}.reason must be a string`);
   const reason = v.reason === undefined ? null : v.reason.replace(/\s+/g, " ").trim();
   if (reason !== null && (!reason || reason.length > 200)) throw new HttpError(400, `${where}.reason must be 1 to 200 characters`);
@@ -224,7 +238,8 @@ async function checkedVisual(env, v, where, defaultRatio) {
 }
 
 async function addVisual(env, postId, { template, ratio, data, instruction = null, reason = null, origin }) {
-  const png = await renderPng(buildSvg(template, ratio, data, await memeImage(env, data)));
+  const post = await env.DB.prepare("SELECT channel FROM posts WHERE id = ?").bind(postId).first();
+  const png = await renderPng(buildSvg(template, ratio, data, await memeImage(env, data, post.channel)));
   const id = crypto.randomUUID();
   await env.IMAGES.put(`visuals/${id}.png`, png, { httpMetadata: { contentType: "image/png" } });
   const { next } = await env.DB.prepare("SELECT COALESCE(MAX(version), 0) + 1 AS next FROM post_visuals WHERE post_id = ?").bind(postId).first();
@@ -234,9 +249,10 @@ async function addVisual(env, postId, { template, ratio, data, instruction = nul
 }
 
 // The meme template can frame a meme already in R2 (PNG or JPEG), embedded so the render stays self-contained.
-async function memeImage(env, data) {
+async function memeImage(env, data, channel) {
   if (!data.image_item_id) return null;
-  const obj = await env.IMAGES.get(data.image_item_id);
+  const key = await imageKey(env, data.image_item_id, channel);
+  const obj = key ? await env.IMAGES.get(key) : null;
   const type = obj?.httpMetadata?.contentType;
   if (!obj || !["image/png", "image/jpeg"].includes(type)) return null;
   const bytes = new Uint8Array(await obj.arrayBuffer());

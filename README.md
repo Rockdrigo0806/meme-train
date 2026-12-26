@@ -32,13 +32,13 @@ CF-Access-Client-Secret: <client secret>
 {
   "date": "2026-12-20",
   "items": [
-    { "image_url": "https://i.imgflip.com/xxxx.jpg", "title": "Quand la prod tombe un vendredi", "caption": "Template Drake, angle dev lead" }
+    { "image_url": "https://i.imgflip.com/xxxx.jpg", "title": "Quand la prod tombe un vendredi", "caption": "Template Drake, angle dev lead", "lang": "fr" }
   ]
 }
 ```
 
 - `date` : `YYYY-MM-DD`, obligatoire. Sans `request_id`, le lot quotidien a pour `batch_id` sa date et il est unique par date. Avec `request_id` (chaîne identifiant une demande en attente), plusieurs lots peuvent partager la même date, sans limite.
-- `items` : 1 à 10 memes ; `image_url` en https, `title` et `caption` facultatifs.
+- `items` : 1 à 10 memes ; `image_url` en https, `title`, `caption` et `lang` facultatifs. `lang` (`fr` ou `en`) est la langue des mots de l'image : inutile pour memegen.link, dont l'URL contient le texte ; nécessaire pour les autres sources, sinon l'image ne peut servir sur aucun canal.
 - Le Worker télécharge chaque image (type `image/*`, 10 Mo au plus) et la copie dans R2 avant de répondre.
 - `201` : `{ "batch_id", "date", "request_id": null, "items": [{ "id", "position", "title", "caption", "image_url" }] }` (`request_id` est renseigné pour un lot demandé).
 - `400` corps invalide, `404` demande inconnue, `409` lot quotidien déjà présent ou demande déjà livrée, `422` image inaccessible ou pas une image.
@@ -89,6 +89,8 @@ Memes dont le verdict actuel est `funny_postable` et qui ont encore au moins un 
       "comment": "texte libre, ou vide",
       "channels": ["linkedin", "x"],
       "judged_at": "2026-12-20T08:12:45.120Z",
+      "lang": "fr",
+      "images": { "linkedin": "https://meme-train.havesomecode.io/api/img/22b456b4-…", "x": null },
       "image_url": "https://meme-train.havesomecode.io/api/img/22b456b4-…",
       "source_url": "https://i.imgflip.com/xxxx.jpg"
     }
@@ -97,14 +99,16 @@ Memes dont le verdict actuel est `funny_postable` et qui ont encore au moins un 
 ```
 
 - `channels` : les canaux sur lesquels il reste à poster ce meme (filtre `?channel=` ou non : toujours la liste complète des canaux restants). Les ids sont les slugs des canaux, `linkedin` et `x` au départ.
-- `image_url` sert la copie R2 (avec le même jeton de service) ; `source_url` est l'URL d'origine, qu'Imgflip peut supprimer.
+- `lang` : langue de l'image d'origine (`fr`, `en` ou `null` si inconnue). `images` : l'image à utiliser sur chaque canal restant, dans la langue du canal ; `null` = version à envoyer avant le texte (route `image` ci-dessous).
+- `image_url` sert la copie R2 de l'image d'origine (avec le même jeton de service) ; `source_url` est l'URL d'origine, qu'Imgflip peut supprimer.
 
 ### Brouillons Buffer par canal
 
 Les brouillons sont propres à chaque paire (meme, canal), avec un texte distinct possible par canal. Comm & X dépose le texte ; Hermes crée le brouillon dans Buffer, sans jamais le programmer ni le publier.
 
-- `POST /api/to-post/<item_id>/draft` : corps JSON `{ "channel": "linkedin", "text": "texte du post" }`. `200` : `{ "item_id", "channel", "state": "pending_buffer", "draft_at" }`. Le texte est conservé tel quel ; un nouvel envoi en `pending_buffer` le remplace. `400` pour un JSON invalide, un canal vide ou un texte vide après retrait des espaces ; `404` si le meme n'est pas ↗ ou ne vise pas ce canal ; `409` si le brouillon est déjà `in_buffer`.
-- `GET /api/to-post/drafts[?state=pending_buffer|in_buffer]` : sans filtre, tous les brouillons des memes actuellement ↗, triés par `draft_at` puis `item_id`. `200` : `{ "drafts": [{ "item_id", "channel", "state", "text", "draft_at", "date", "batch_id", "title", "caption", "image_url", "source_url" }] }`. `image_url` est la copie R2 servie par `/api/img/<item_id>`, `source_url` l'URL d'origine. `400` si `state` est invalide.
+- `POST /api/to-post/<item_id>/image` : corps JSON `{ "channel": "x", "image_url": "https://…", "lang"?: "en" }`, la version de l'image dans la langue du canal (décision 18 : français sur LinkedIn, anglais ailleurs). `200` : `{ "item_id", "channel", "lang", "image_url" }` ; un nouvel envoi la remplace, même après l'entrée dans Buffer (le brouillon Buffer, lui, garde son image). `422` si l'image est dans une autre langue ou de langue inconnue ; le texte lu dans une URL memegen.link l'emporte sur `lang`. `400` corps invalide, `404` si le meme n'est pas ↗ ou ne vise pas ce canal.
+- `POST /api/to-post/<item_id>/draft` : corps JSON `{ "channel": "linkedin", "text": "texte du post" }`. `200` : `{ "item_id", "channel", "state": "pending_buffer", "draft_at" }`. Le texte est conservé tel quel ; un nouvel envoi en `pending_buffer` le remplace. `400` pour un JSON invalide, un canal vide ou un texte vide après retrait des espaces ; `404` si le meme n'est pas ↗ ou ne vise pas ce canal ; `409` si le brouillon est déjà `in_buffer` ; `422` si le meme n'a pas d'image dans la langue du canal (l'envoyer d'abord par la route `image`).
+- `GET /api/to-post/drafts[?state=pending_buffer|in_buffer]` : sans filtre, tous les brouillons des memes actuellement ↗, triés par `draft_at` puis `item_id`. `200` : `{ "drafts": [{ "item_id", "channel", "state", "text", "draft_at", "date", "batch_id", "title", "caption", "image_url", "source_url" }] }`. `image_url` est la copie R2 de l'image dans la langue du canal et `source_url` son URL d'origine, `null` tous les deux s'il n'y en a pas. `400` si `state` est invalide.
 - `POST /api/to-post/<item_id>/in-buffer` : corps JSON `{ "channel": "linkedin" }`. Après création du brouillon Buffer par Hermes, passe de `pending_buffer` à `in_buffer`. `200` : `{ "item_id", "channel", "state": "in_buffer" }` (idempotent) ; `400` si le corps ou le canal est invalide ; `404` si le meme n'est pas ↗ ou si ce canal n'a pas de brouillon.
 
 ### `GET /api/pending` — combien de memes attendent Zacaria
@@ -152,12 +156,12 @@ Le copywriter dépose un post ; meme-train lui propose 1 à 2 visuels « Bluepri
 
 ### API (jeton de service, comme le reste de `/api`)
 
-- `POST /api/posts` : `{ "text", "channel", "title"?, "source_id"?, "visuals"? }`. `visuals` (1 ou 2) laisse le copywriter donner son contenu : `[{ "template": "flow", "ratio"?: "16:9", "data": { "title", "steps": ["…", { "label", "detail" }] } }]` ; formes de `data` : `before_after` `{ title, metric?, before: { value, label? }, after: { value, label? }, delta? }`, `compare` `{ title, left: { name, points[] }, right: { name, points[] } }`, `meme` `{ top, bottom, title?, image_item_id? }` (`top` et `bottom` facultatifs avec `image_item_id`, qui doit être un mème PNG ou JPEG présent dans R2). Chaque visuel accepte `reason` (200 caractères au plus), qui le marque `origin: "agent"`. Sans `visuals`, meme-train extrait le contenu du texte. `201` : le post (ci-dessous). Même `source_id` déjà reçu : `200` avec le post existant, inchangé. `400` si le texte est vide ou dépasse 5 000 caractères, si le canal est inconnu ou si `data` ne remplit pas le gabarit.
+- `POST /api/posts` : `{ "text", "channel", "title"?, "source_id"?, "visuals"? }`. `visuals` (1 ou 2) laisse le copywriter donner son contenu : `[{ "template": "flow", "ratio"?: "16:9", "data": { "title", "steps": ["…", { "label", "detail" }] } }]` ; formes de `data` : `before_after` `{ title, metric?, before: { value, label? }, after: { value, label? }, delta? }`, `compare` `{ title, left: { name, points[] }, right: { name, points[] } }`, `meme` `{ top, bottom, title?, image_item_id? }` (`top` et `bottom` facultatifs avec `image_item_id`, qui doit être un mème PNG ou JPEG présent dans R2). Chaque visuel accepte `reason` (200 caractères au plus), qui le marque `origin: "agent"`. Sans `visuals`, meme-train extrait le contenu du texte. `201` : le post (ci-dessous). Même `source_id` déjà reçu : `200` avec le post existant, inchangé. `400` si le texte est vide ou dépasse 5 000 caractères, si le canal est inconnu, si `data` ne remplit pas le gabarit, si ses textes ne sont pas dans la langue du canal ou si le mème repris n'a pas d'image dans cette langue.
 - `GET /api/posts[?state=draft|pending_buffer|in_buffer]` : `{ "posts": [{ "id", "source_id", "title", "text", "channel", "state", "visual_id", "image_url", "visuals": [{ "id", "version", "template", "ratio", "data", "instruction", "origin", "reason", "image_url" }], "requests": […], "created_at", "updated_at", "validated_at" }] }`, du plus récent au plus ancien. `image_url` est le PNG de la version choisie (`/api/visuals/<id>.png`), `null` pour un post sans visuel. Hermes lit `?state=pending_buffer` pour créer les brouillons Buffer.
 - `PUT /api/posts/<id>` : `{ "text" }`, corrige le texte d'un post pas encore dans Buffer. Un post validé dont le texte change repasse en `draft` : il faut le valider à nouveau. Texte identique : rien ne change. `409` si le post est dans Buffer.
 - `POST /api/posts/<id>/visuals` : nouvelle version, sélectionnée. Avec `{ "template", "data", "reason"?, "ratio"? }`, le contenu fourni est rendu ; avec `{ "template", "ratio", "instruction"? }`, même effet que « Demander une nouvelle visu ». `409` si le post n'est plus en brouillon.
 - `PUT /api/posts/<id>/visual` : `{ "visual_id" }`, choisit une version ; `null` pour un post sans visuel. `409` si le post n'est plus en brouillon.
-- `POST /api/posts/<id>/validate` : `{ "validated": true | false }`, comme le bouton de l'UI. À n'appeler que pour un clic de Zacaria.
+- `POST /api/posts/<id>/validate` : `{ "validated": true | false }`, comme le bouton de l'UI. À n'appeler que pour un clic de Zacaria. `409` si le visuel choisi n'est pas dans la langue du canal.
 - `POST /api/posts/<id>/in-buffer` : brouillon Buffer créé, `pending_buffer` → `in_buffer` (idempotent). `409` si le post n'est pas validé.
 - `GET /api/visual-requests[?status=pending|done]` : les consignes libres de Zacaria pour un agent, avec le texte du post et la version de départ (`base: { visual_id, template, data, image_url }`).
 - `POST /api/visual-requests/<id>/visual` : `{ "data", "template"?, "ratio"?, "reason"? }` (par défaut ceux de la demande). Ajoute une version `origin: "agent"`, la sélectionne tant que le post est en brouillon et ferme la demande. `409` si déjà traitée.
@@ -223,7 +227,7 @@ Le Worker vérifie lui-même le JWT Access (`Cf-Access-Jwt-Assertion`, audiences
 15. Rythme : 2 à 3 posts memes par semaine. Un meme n'est pas forcément drôle : il porte une idée par une image connue et accroche le regard pour que le lecteur lise le post en entier (Zacaria, 19 déc. 2026). Comm & X juge donc un meme sur l'idée qu'il porte et l'accroche, pas seulement sur l'humour.
 16. → veut dire « ça marche » : l'idée passe et l'image accroche, drôle ou non ; ← « ça ne marche pas » ; ↗ « ça marche, je le posterais ». Seuls les libellés changent ; les valeurs d'API `nope | funny | funny_postable` restent pour ne pas casser Comm & X (Zacaria, 19 déc. 2026 ; noms d'API gardés : choix de l'agent).
 17. Jamais, même si le meme marche : un client, un employeur ou un collègue reconnaissable (nom, logo, visage, capture), ni politique ni religion. Les posts restent ceux d'un Lead Dev qui pilote ses projets, pas de quelqu'un qui tape sur quelqu'un (Zacaria, 19 déc. 2026). Comm & X filtre avant de pousser un lot ; un meme hors règle ne doit pas arriver au swipe.
-18. Langue : celle du canal. Français sur LinkedIn, anglais sur X. Un meme ↗ pour les deux canaux donne deux versions (légende de l'image et texte du post), une par canal (Zacaria, 19 déc. 2026).
+18. Langue : celle du canal. Français sur LinkedIn, anglais sur X. Un meme ↗ pour les deux canaux donne deux versions (légende de l'image et texte du post), une par canal (Zacaria, 19 déc. 2026). Le Worker refuse une image ou un visuel dans une autre langue, à l'envoi comme à la validation ; la langue est lue par mots courants français/anglais (`src/lang.js`), un texte sans mot reconnu passe pour un gabarit et demande `lang` pour une image (choix de l'agent, 26 déc. 2026).
 13. Zacaria demande un lot à la volée depuis l'UI, avec un thème/angle optionnel ; plusieurs lots par jour ; Comm & X est réveillé par webhook signé (Zacaria, 19 déc. 2026, https://github.com/Zacaria/agents-agora/issues/10 ; header, signature et timeout : choix de l'agent).
 14. Les canaux visés par un meme ↗ sont une table modifiable ; après ↗ tous sont cochés, au moins un reste requis ; « utilisé » se marque par canal ; ajouter un canal ne touche pas aux memes déjà jugés (Zacaria, 19 déc. 2026 ; ids = slugs, filtre `?channel=`, `channels` = canaux restants dans `/api/to-post` : choix de l'agent).
 16. meme-train devient le studio média : widget havesome-feedback, onglet « Posts » avec 1 à 2 visuels par post, 4 gabarits « Blueprint Sombre » (Flux / Architecture, Avant / Après chiffré, Comparatif 2 colonnes, Mème), PNG 1200×675 et 1080×1350, « Demander une nouvelle visu » avec gabarit, ratio, consigne d'une ligne et historique ; « Communications prévues » de Pilotage reste en place tant que l'onglet n'est pas adopté (Zacaria, 19 déc. 2026, https://github.com/Zacaria/agents-agora/issues/19).

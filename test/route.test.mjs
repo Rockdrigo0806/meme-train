@@ -116,7 +116,7 @@ test('Notion drafts, validated post and visual agent journey', async () => {
   const file = join(dir, 'answer.json');
   writeFileSync(file, JSON.stringify({ data: {} }));
   await assert.rejects(run('answer-visual', request.request_id, file), e => e.code === 1 && /HTTP 400/.test(e.stderr));
-  writeFileSync(file, JSON.stringify({ data: { title: 'Comparaison', left: { name: 'Agent', points: ['Un'] }, right: { name: 'Moi', points: ['Deux'] } } }));
+  writeFileSync(file, JSON.stringify({ data: { title: 'The comparison', left: { name: 'Agent', points: ['One'] }, right: { name: 'Me', points: ['Two'] } } }));
   const answer = JSON.parse(await run('answer-visual', request.request_id, file));
   posts = (await get('/api/posts')).posts;
   const updated = posts.find(p => p.id === x.id);
@@ -170,4 +170,21 @@ test('Notion drafts, validated post and visual agent journey', async () => {
   await run('done-post', late.id, 'new-draft');
   assert.equal(await run('prepare'), '');
   assert.equal((await get('/api/posts?state=in_buffer')).posts.find(p => p.id === late.id).text, 'After');
+});
+
+test('prepare downloads the channel image version', async () => {
+  const image = 'https://i.imgflip.com/1ur9b0.jpg';
+  const created = await send('/api/batches', { date: '2026-11-28', items: [{ image_url: image, lang: 'fr' }] });
+  assert.equal(created.status, 201);
+  const batch = await created.json(), id = batch.items[0].id;
+  try {
+    await send('/me/judgments', { item_id: id, verdict: 'funny_postable' });
+    assert.equal((await send(`/api/to-post/${id}/image`, { channel: 'x', image_url: image, lang: 'en' })).status, 200);
+    assert.equal((await send(`/api/to-post/${id}/draft`, { channel: 'x', text: 'English draft' })).status, 200);
+    const line = JSON.parse((await run('prepare')).trim());
+    assert.equal(line.kind, 'meme');
+    assert.match(line.image_path, new RegExp(`${id}-en\\.jpg$`));
+    assert.equal(createdPage.properties['Evidence URL'].url, `${origin}/img/${id}-en`);
+    assert.ok(readFileSync(line.image_path).length > 0);
+  } finally { await fetch(origin + `/api/batches/${batch.batch_id}`, { method: 'DELETE' }); }
 });

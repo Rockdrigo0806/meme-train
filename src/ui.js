@@ -215,7 +215,7 @@ async function loadPost() {
     el.querySelector("img").src = it.image_url;
     el.querySelector(".t").textContent = it.title || "(sans titre)";
     el.querySelector(".c").textContent = [it.caption, it.comment].filter(Boolean).join(" · ");
-    el.querySelector(".chans").textContent = "À poster : " + it.channels.map(chanName).join(" · ");
+    el.querySelector(".chans").textContent = "À poster : " + it.channels.map((ch) => chanName(ch) + (it.images[ch] === null ? " (image en " + (ch === "linkedin" ? "français" : "anglais") + " à faire)" : "")).join(" · ");
     el.querySelector(".tags").textContent = it.tags.join(" · ");
     for (const ch of it.channels) {
       const b = document.createElement("button"); b.type = "button"; b.textContent = "Retirer " + chanName(ch);

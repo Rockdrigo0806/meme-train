@@ -1,4 +1,5 @@
 import { UI_HTML } from "./ui.js";
+import { channelLang, imageLang, imageKey } from "./lang.js";
 import { HttpError, json, readJson } from "./http.js";
 import {
   answerVisualRequest, createPost, listPosts, listVisualRequests, markPostInBuffer, postsCount, requestVisual, selectVisual, updateText, validatePost, visualPng,
@@ -41,6 +42,8 @@ async function route(request, env, url) {
   if (pathname === "/api/feedback" && m === "GET") return listFeedback(env, url);
   if (pathname === "/api/to-post" && m === "GET") return toPost(env, url, true);
   if (pathname === "/api/to-post/drafts" && m === "GET") return listDrafts(env, url);
+  const imageVersion = pathname.match(/^\/api\/to-post\/([\w-]+)\/image$/);
+  if (imageVersion && m === "POST") return saveImage(request, env, imageVersion[1]);
   const draftApi = pathname.match(/^\/api\/to-post\/([\w-]+)\/draft$/);
   if (draftApi && m === "POST") return saveDraft(request, env, draftApi[1]);
   const bufferApi = pathname.match(/^\/api\/to-post\/([\w-]+)\/in-buffer$/);
@@ -117,6 +120,16 @@ function page() {
   });
 }
 
+async function downloadImage(url, label, sizeLabel = label) {
+  const res = await fetch(url, { headers: { "user-agent": "meme-train/1" } });
+  if (!res.ok) throw new HttpError(422, `${label} answered ${res.status}`);
+  const type = (res.headers.get("content-type") || "").split(";")[0].trim();
+  if (!type.startsWith("image/")) throw new HttpError(422, `${label} is not an image (${type || "no content-type"})`);
+  const bytes = await res.arrayBuffer();
+  if (bytes.byteLength > MAX_IMAGE_BYTES) throw new HttpError(422, `${sizeLabel} image is larger than 10 MB`);
+  return { bytes, type };
+}
+
 async function createBatch(request, env) {
   const body = await readJson(request);
   const date = body.date;
@@ -125,6 +138,7 @@ async function createBatch(request, env) {
   if (!Array.isArray(items) || items.length < 1 || items.length > MAX_ITEMS) throw new HttpError(400, `items must hold 1 to ${MAX_ITEMS} memes`);
   items.forEach((it, i) => {
     if (!it || typeof it.image_url !== "string" || !/^https:\/\//.test(it.image_url)) throw new HttpError(400, `items[${i}].image_url must be an https URL`);
+    if (it.lang !== undefined && !["fr", "en"].includes(it.lang)) throw new HttpError(400, `items[${i}].lang must be fr or en`);
     for (const k of ["title", "caption"]) {
       if (it[k] !== undefined && typeof it[k] !== "string") throw new HttpError(400, `items[${i}].${k} must be a string`);
     }
@@ -142,15 +156,10 @@ async function createBatch(request, env) {
 
   const stored = [];
   for (const [i, it] of items.entries()) {
-    const res = await fetch(it.image_url, { headers: { "user-agent": "meme-train/1" } });
-    if (!res.ok) throw new HttpError(422, `items[${i}].image_url answered ${res.status}`);
-    const type = (res.headers.get("content-type") || "").split(";")[0].trim();
-    if (!type.startsWith("image/")) throw new HttpError(422, `items[${i}].image_url is not an image (${type || "no content-type"})`);
-    const bytes = await res.arrayBuffer();
-    if (bytes.byteLength > MAX_IMAGE_BYTES) throw new HttpError(422, `items[${i}] image is larger than 10 MB`);
+    const { bytes, type } = await downloadImage(it.image_url, `items[${i}].image_url`, `items[${i}]`);
     const id = crypto.randomUUID();
     await env.IMAGES.put(id, bytes, { httpMetadata: { contentType: type } });
-    stored.push({ id, position: i, title: it.title || "", caption: it.caption || "", source_url: it.image_url, content_type: type });
+    stored.push({ id, position: i, title: it.title || "", caption: it.caption || "", source_url: it.image_url, content_type: type, lang: it.lang ?? null });
   }
 
   const now = new Date().toISOString();
@@ -160,8 +169,8 @@ async function createBatch(request, env) {
         ? env.DB.prepare("INSERT INTO batches (id, date, request_id, created_at) VALUES (?, ?, ?, ?)").bind(batchId, date, requestId, now)
         : env.DB.prepare("INSERT INTO batches (id, date, request_id, created_at) SELECT ?, ?, id, ? FROM batch_requests WHERE id = ? AND status = 'pending'").bind(batchId, date, now, requestId),
       ...stored.map((s) =>
-        env.DB.prepare("INSERT INTO items (id, batch_id, position, title, caption, source_url, content_type) VALUES (?, ?, ?, ?, ?, ?, ?)")
-          .bind(s.id, batchId, s.position, s.title, s.caption, s.source_url, s.content_type),
+        env.DB.prepare("INSERT INTO items (id, batch_id, position, title, caption, source_url, content_type, lang) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+          .bind(s.id, batchId, s.position, s.title, s.caption, s.source_url, s.content_type, s.lang),
       ),
       ...(requestId === null ? [] : [env.DB.prepare("UPDATE batch_requests SET status='fulfilled', fulfilled_at=?, batch_id=? WHERE id=? AND status='pending'").bind(now, batchId, requestId)]),
     ]);
@@ -227,8 +236,10 @@ async function deleteBatch(env, id) {
   const { results } = await env.DB.prepare("SELECT id FROM items WHERE batch_id = ?").bind(id).all();
   const found = await env.DB.prepare("SELECT 1 FROM batches WHERE id = ?").bind(id).first();
   if (!found) throw new HttpError(404, "no batch for this id");
-  if (results.length) await env.IMAGES.delete(results.map((r) => r.id));
+  const { results: versions } = await env.DB.prepare("SELECT item_id, lang FROM item_images WHERE item_id IN (SELECT id FROM items WHERE batch_id = ?)").bind(id).all();
+  if (results.length) await env.IMAGES.delete([...results.map((r) => r.id), ...versions.map((r) => `${r.item_id}-${r.lang}`)]);
   await env.DB.batch([
+    env.DB.prepare("DELETE FROM item_images WHERE item_id IN (SELECT id FROM items WHERE batch_id = ?)").bind(id),
     env.DB.prepare("DELETE FROM judgment_channels WHERE item_id IN (SELECT id FROM items WHERE batch_id = ?)").bind(id),
     env.DB.prepare("DELETE FROM judgments WHERE item_id IN (SELECT id FROM items WHERE batch_id = ?)").bind(id),
     env.DB.prepare("DELETE FROM items WHERE batch_id = ?").bind(id),
@@ -265,23 +276,31 @@ async function toPost(env, url, forApi) {
   const channel = url.searchParams.get("channel");
   if (channel !== null && !(await channelList(env)).some((c) => c.id === channel)) throw new HttpError(400, "unknown channel");
   const { results } = await env.DB.prepare(
-    `SELECT i.id AS item_id, b.date, b.id AS batch_id, i.title, i.caption, i.source_url, j.tags, j.comment, j.judged_at, jc.channel
+    `SELECT i.id AS item_id, b.date, b.id AS batch_id, i.title, i.caption, i.source_url, i.lang, j.tags, j.comment, j.judged_at, jc.channel
      FROM judgments j JOIN items i ON i.id = j.item_id JOIN batches b ON b.id = i.batch_id
      JOIN judgment_channels jc ON jc.item_id = j.item_id AND jc.used_at IS NULL JOIN channels c ON c.id = jc.channel
      WHERE j.verdict = 'funny_postable' ORDER BY j.judged_at, i.id, c.position`,
   ).all();
+  const { results: versions } = await env.DB.prepare("SELECT item_id, lang FROM item_images").all();
+  const versionKeys = new Set(versions.map((v) => `${v.item_id}-${v.lang}`));
   const byItem = new Map();
-  for (const { source_url, tags, channel: ch, ...r } of results) {
+  for (const { source_url, lang, tags, channel: ch, ...r } of results) {
     if (!byItem.has(r.item_id)) {
       byItem.set(r.item_id, {
         ...r,
         tags: JSON.parse(tags),
         channels: [],
+        lang: imageLang(source_url, lang),
+        images: {},
         image_url: forApi ? `https://${HOST}/api/img/${r.item_id}` : `/img/${r.item_id}`,
         ...(forApi ? { source_url } : {}),
       });
     }
-    byItem.get(r.item_id).channels.push(ch);
+    const item = byItem.get(r.item_id);
+    item.channels.push(ch);
+    const version = `${r.item_id}-${channelLang(ch)}`;
+    const key = versionKeys.has(version) ? version : item.lang === channelLang(ch) ? r.item_id : null;
+    item.images[ch] = key ? (forApi ? `https://${HOST}/api/img/${key}` : `/img/${key}`) : null;
   }
   return json({ items: [...byItem.values()].filter((it) => channel === null || it.channels.includes(channel)) });
 }
@@ -291,10 +310,38 @@ function draftChannel(body) {
   return body.channel;
 }
 
+async function saveImage(request, env, id) {
+  const body = await readJson(request);
+  const channel = draftChannel(body);
+  if (!(await channelList(env)).some((c) => c.id === channel)) throw new HttpError(400, "unknown channel");
+  if (typeof body.image_url !== "string" || !/^https:\/\//.test(body.image_url)) throw new HttpError(400, "image_url must be an https URL");
+  try { if (new URL(body.image_url).protocol !== "https:") throw new Error(); } catch { throw new HttpError(400, "image_url must be an https URL"); }
+  if (body.lang !== undefined && !["fr", "en"].includes(body.lang)) throw new HttpError(400, "lang must be fr or en");
+  const target = await env.DB.prepare("SELECT 1 FROM judgment_channels jc JOIN judgments j ON j.item_id = jc.item_id WHERE jc.item_id = ? AND jc.channel = ? AND j.verdict = 'funny_postable'").bind(id, channel).first();
+  if (!target) throw new HttpError(404, "no ↗ meme with this id for this channel");
+  const lang = channelLang(channel), detected = imageLang(body.image_url, body.lang);
+  if (detected !== lang) throw new HttpError(422, detected ? `image is in ${detected === "fr" ? "French" : "English"}; ${channel} requires ${lang === "fr" ? "French" : "English"}` : "image language unknown; add lang");
+  const { bytes, type } = await downloadImage(body.image_url, "image_url");
+  const key = `${id}-${lang}`;
+  await env.IMAGES.put(key, bytes, { httpMetadata: { contentType: type } });
+  await env.DB.prepare("INSERT INTO item_images (item_id, lang, source_url, content_type, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(item_id, lang) DO UPDATE SET source_url=excluded.source_url, content_type=excluded.content_type, created_at=excluded.created_at").bind(id, lang, body.image_url, type, new Date().toISOString()).run();
+  return json({ item_id: id, channel, lang, image_url: `https://${HOST}/api/img/${key}` });
+}
+
 async function saveDraft(request, env, id) {
   const body = await readJson(request);
   const channel = draftChannel(body);
   if (typeof body.text !== "string" || !body.text.trim()) throw new HttpError(400, "text must be a non-empty string");
+  const existing = await env.DB.prepare(
+    `SELECT jc.draft_state, i.source_url, i.lang FROM judgment_channels jc JOIN judgments j ON j.item_id = jc.item_id JOIN items i ON i.id = jc.item_id
+     WHERE jc.item_id = ? AND jc.channel = ? AND j.verdict = 'funny_postable'`,
+  ).bind(id, channel).first();
+  if (!existing) throw new HttpError(404, "no ↗ meme with this id for this channel");
+  if (existing.draft_state === "in_buffer") throw new HttpError(409, "draft already in Buffer");
+  if (!(await imageKey(env, id, channel))) {
+    const lang = imageLang(existing.source_url, existing.lang);
+    throw new HttpError(422, `this meme's image ${lang ? `is in ${lang === "fr" ? "French" : "English"}` : "language unknown"}; ${channel} posts are in ${channelLang(channel) === "fr" ? "French" : "English"}: POST /api/to-post/${id}/image {channel, image_url} with the correct version first`);
+  }
   const draftAt = new Date().toISOString();
   const row = await env.DB.prepare(
     `UPDATE judgment_channels SET draft_text = ?, draft_state = 'pending_buffer', draft_at = ?
@@ -302,14 +349,7 @@ async function saveDraft(request, env, id) {
        AND item_id IN (SELECT item_id FROM judgments WHERE verdict = 'funny_postable')
      RETURNING draft_at`,
   ).bind(body.text, draftAt, id, channel).first();
-  if (!row) {
-    const existing = await env.DB.prepare(
-      `SELECT jc.draft_state FROM judgment_channels jc JOIN judgments j ON j.item_id = jc.item_id
-       WHERE jc.item_id = ? AND jc.channel = ? AND j.verdict = 'funny_postable'`,
-    ).bind(id, channel).first();
-    if (existing?.draft_state === "in_buffer") throw new HttpError(409, "draft already in Buffer");
-    throw new HttpError(404, "no ↗ meme with this id for this channel");
-  }
+  if (!row) throw new HttpError(409, "draft already in Buffer");
   return json({ item_id: id, channel, state: "pending_buffer", draft_at: row.draft_at });
 }
 
@@ -318,14 +358,18 @@ async function listDrafts(env, url) {
   if (state !== null && !["pending_buffer", "in_buffer"].includes(state)) throw new HttpError(400, "invalid state");
   const statement = env.DB.prepare(
     `SELECT i.id AS item_id, jc.channel, jc.draft_state AS state, jc.draft_text AS text, jc.draft_at,
-            b.date, b.id AS batch_id, i.title, i.caption, i.source_url
+            b.date, b.id AS batch_id, i.title, i.caption, i.source_url, i.lang, ii.source_url AS version_source, ii.lang AS version_lang
      FROM judgment_channels jc JOIN judgments j ON j.item_id = jc.item_id
      JOIN items i ON i.id = jc.item_id JOIN batches b ON b.id = i.batch_id
+     LEFT JOIN item_images ii ON ii.item_id = i.id AND ii.lang = CASE WHEN jc.channel = 'linkedin' THEN 'fr' ELSE 'en' END
      WHERE j.verdict = 'funny_postable' AND jc.draft_state IS NOT NULL AND (? IS NULL OR jc.draft_state = ?)
      ORDER BY jc.draft_at, i.id`,
   );
   const { results } = await statement.bind(state, state).all();
-  return json({ drafts: results.map((r) => ({ ...r, image_url: `https://${HOST}/api/img/${r.item_id}` })) });
+  return json({ drafts: results.map(({ lang, version_source, version_lang, source_url, ...r }) => {
+    const key = version_lang ? `${r.item_id}-${version_lang}` : imageLang(source_url, lang) === channelLang(r.channel) ? r.item_id : null;
+    return { ...r, source_url: key ? version_source || source_url : null, image_url: key ? `https://${HOST}/api/img/${key}` : null };
+  }) });
 }
 
 async function markInBuffer(request, env, id) {
