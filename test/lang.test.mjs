@@ -12,6 +12,7 @@ test("languages follow meme text before declarations", () => {
   assert.equal(imageLang("https://i.imgflip.com/1ur9b0.jpg"), null);
   assert.equal(imageLang("https://api.memegen.link/images/wkh/Le_%ZZ_texte.png"), "fr");
   assert.equal(textLang("hello"), null);
+  assert.equal(textLang("Burn Claude's 2x quota over the holidays"), "en"); // possessive 's is not French
   assert.equal(channelLang("linkedin"), "fr");
   assert.equal(channelLang("x"), "en");
   assert.equal(dataLang({ title: "the docs", nested: [{ text: "and the code" }], image_item_id: "le" }), "en");

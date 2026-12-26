@@ -1,4 +1,4 @@
-const FR = new Set("le la les l un une des du de d et est en au aux pour par pas plus ne n que qu qui quoi sur sous dans avec sans ton ta tes mon ma mes son sa ses leur leurs tu il ils elle on nous vous je j ce c cette ces se s ou où à y mais tout tous toute après avant pendant depuis chez pourquoi comment quand deux trois".split(" "));
+const FR = new Set("le la les l un une des du de d et est en au aux pour par pas plus ne n que qu qui quoi sur sous dans avec sans ton ta tes mon ma mes son sa ses leur leurs tu il ils elle on nous vous je j ce c cette ces se ou où à y mais tout tous toute après avant pendant depuis chez pourquoi comment quand deux trois".split(" "));
 const EN = new Set("the a an of to and is are in on for by not no with without your my his her their our you he she they we it its i this that these from at as but all after before while when why how who what don be was were have has will than then or every just let me us".split(" "));
 
 export const channelLang = (channel) => channel === "linkedin" ? "fr" : "en";
