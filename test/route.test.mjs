@@ -105,6 +105,7 @@ test('Notion drafts, validated post and visual agent journey', async () => {
   assert.equal(pending.post_id, linkedin.id);
   assert.ok(pending.notion_url.includes(A));
   assert.ok(pending.done.includes(linkedin.id));
+  assert.match(pending.note, /retire-la avant/);  // a reused draft keeps one image
   assert.deepEqual(readFileSync(pending.image_path).subarray(0, 8), Buffer.from([137,80,78,71,13,10,26,10]));
   await run('done-post', linkedin.id, 'buf123');
   assert.ok((await get('/api/posts?state=in_buffer')).posts.some(p => p.id === linkedin.id));

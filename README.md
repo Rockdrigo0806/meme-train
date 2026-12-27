@@ -146,7 +146,7 @@ curl -H "CF-Access-Client-Id: $ID" -H "CF-Access-Client-Secret: $SECRET" \
 
 ## Posts et visuels
 
-Le copywriter dépose un post ; meme-train lui propose 1 à 2 visuels « Blueprint Sombre » rendus en PNG ; Zacaria choisit une version, en demande une autre si besoin, puis valide. Un post validé suit le même circuit Buffer que les memes : Hermes crée le brouillon Buffer (texte + PNG), sans programmer ni publier.
+Le copywriter dépose un post ; meme-train lui propose 1 à 2 visuels « Blueprint Sombre » rendus en PNG ; Zacaria choisit une version, en demande une autre si besoin, puis valide. Un post validé suit le même circuit Buffer que les memes : Hermes crée le brouillon Buffer (texte + PNG), sans programmer ni publier. Un brouillon de ce texte déjà présent est repris, et son ancienne image remplacée.
 
 **Gabarits** (`src/visuals.js`) : `flow` (Flux / Architecture, 2 à 5 étapes), `before_after` (Avant / Après chiffré, écart calculé quand les unités concordent), `compare` (Comparatif 2 colonnes, ✗ / ✓), `meme` (deux panneaux non / oui, ou un meme R2 encadré via `image_item_id`). Ratios `16:9` (1200×675, X) et `4:5` (1080×1350, LinkedIn) ; le canal choisit le ratio par défaut. Charte : fond ardoise et grille technique, texte blanc, badges monospace, accents cyan / émeraude / indigo, signature `havesomecode.io` · `@ChtatarZacaria`. Le SVG est converti en PNG dans le Worker par resvg (WebAssembly) avec les seules polices du repo (Inter, JetBrains Mono, OFL, sous-ensembles dans `src/fonts/`, refaits par `scripts/build_fonts.py`) : même contenu, mêmes octets. Les caractères que ces polices n'ont pas (emoji) sont retirés du visuel.
 
