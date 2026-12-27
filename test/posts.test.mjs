@@ -136,9 +136,13 @@ test("a validated meme becomes a post's visual without captions, and is used up 
   const batch = await (await send("/api/batches", { date: "2026-12-14", items: [{ image_url: "https://i.imgflip.com/1ur9b0.jpg", title: "Mème", lang: "en" }] })).json();
   const item = batch.items[0].id;
   await send("/me/judgments", { item_id: item, verdict: "funny_postable", channels: ["linkedin", "x"] });
-  const post = await (await send("/api/posts", { text: "Un post", channel: "x", visuals: [{ template: "meme", data: { image_item_id: item, title: "The link" }, reason: "Même idée que le post." }] })).json();
-  assert.deepEqual(post.visuals.map((v) => [v.origin, v.reason, v.data]), [["agent", "Même idée que le post.", { title: "The link", image_item_id: item }]]);
-  assert.deepEqual(await pngSize(post.image_url), [1200, 675]);
+  const post = await (await send("/api/posts", { text: "Un post", channel: "x", visuals: [{ template: "meme", data: { image_item_id: item }, reason: "Même idée que le post." }] })).json();
+  assert.deepEqual(post.visuals.map((v) => [v.origin, v.reason, v.data]), [["agent", "Même idée que le post.", { image_item_id: item }]]);
+  const bytes = async (path) => { const res = await fetch(BASE + new URL(path, BASE).pathname); return [res.headers.get("content-type"), Buffer.from(await res.arrayBuffer())]; };
+  assert.deepEqual(await bytes(post.image_url), await bytes(`/api/img/${item}`), "the meme leaves as is, without the charter frame");
+  const titled = await (await send(`/me/posts/${post.id}/visuals`, { template: "meme", ratio: "16:9", instruction: "titre : The link" })).json();
+  assert.deepEqual(await pngSize(titled.image_url), [1200, 675]);
+  await send(`/me/posts/${post.id}/visual`, { visual_id: post.visual_id }, "PUT");
   await send(`/api/posts/${post.id}/validate`, { validated: true });
   assert.equal((await get("/api/to-post?channel=x")).items.length, 1);
   await send(`/api/posts/${post.id}/in-buffer`, {});

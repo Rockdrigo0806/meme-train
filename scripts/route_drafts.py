@@ -35,7 +35,7 @@ SCHEMAS = {  # lengths mirror LIMITS in src/visuals.js
     "flow": '{ title (120), steps: 2 à 5 × ("texte" (48) | { label (48), detail (90) }) }',
     "before_after": "{ title (120), metric? (40), before: { value (16), label? (90) }, after: { value (16), label? (90) }, delta? (12) }",
     "compare": "{ title (120), left: { name (40), points: 1 à 5 × (80) }, right: { name (40), points: 1 à 5 × (80) } }",
-    "meme": "{ top? (110), bottom? (110), title? (120), image_item_id? } (top et bottom requis sans image)",
+    "meme": "{ top? (110), bottom? (110), title? (120), image_item_id? } (top et bottom requis sans image ; image_item_id seul = le mème tel quel, sans cadre ; tout texte ajouté remet le cadre)",
 }
 # channel -> Buffer channel id, Notion Channels option, hour (Paris) used by the J-7 job
 CHANNELS = {
@@ -331,10 +331,12 @@ def prepare():
             save(state)
         path = None
         if post["visual_id"]:
-            path = IMG_DIR / f"post-{post['id']}-{post['visual_id']}.png"
-            if not path.exists():
-                body, _ = meme("GET", urllib.parse.urlparse(post["image_url"]).path, raw=True)
+            name = f"post-{post['id']}-{post['visual_id']}"
+            path = next(IMG_DIR.glob(f"{name}.*"), None)
+            if not path:
+                body, ctype = meme("GET", urllib.parse.urlparse(post["image_url"]).path, raw=True)
                 IMG_DIR.mkdir(parents=True, exist_ok=True)
+                path = IMG_DIR / f"{name}.{EXT.get(ctype.split(';')[0], 'png')}"
                 path.write_bytes(body)
             # Buffer adds an upload to the images already there, and step 1 may reuse an older draft of this post.
             notes.append("Si le brouillon réutilisé a déjà une image, retire-la avant l'étape 2 : à l'étape 3 il ne doit en rester qu'une, image_path.")

@@ -94,7 +94,7 @@ export const UI_HTML = `<!doctype html>
   .post-card .text.open { max-height:none; }
   .post-card .more { align-self:flex-start; padding:4px 8px; font-size:12px; box-shadow:none; }
   .post-card .visual { width:100%; border-radius:8px; background:#0B1220; display:block; }
-  .post-card .visual.r169 { aspect-ratio:1200/675; } .post-card .visual.r45 { aspect-ratio:1080/1350; max-height:70vh; object-fit:contain; }
+  .post-card .visual.r169 { aspect-ratio:auto 1200/675; } .post-card .visual.r45 { aspect-ratio:auto 1080/1350; max-height:70vh; object-fit:contain; }
   .post-card .vlabel { font: 12px ui-monospace, monospace; color:var(--muted); }
   .post-card .vreason { font-size: 13px; color:var(--muted); overflow-wrap:anywhere; }
   .versions { display:flex; gap:8px; overflow-x:auto; padding-bottom:4px; }
@@ -331,9 +331,10 @@ function postCard(post) {
   }
   const current = post.visuals.find((v) => v.id === post.visual_id);
   if (current) {
+    const d = current.data, asIs = d.image_item_id && !d.title && !d.top && !d.bottom;
     const img = el("img", "visual " + (current.ratio === "4:5" ? "r45" : "r169")); img.alt = "Visuel " + tplName(current.template); img.src = current.image_url;
-    const label = el("div", "vlabel", "v" + current.version + " · " + tplName(current.template) + " · " + current.ratio + (current.instruction ? " · « " + current.instruction + " »" : ""));
-    const dl = el("a", "dl", "Télécharger le PNG"); dl.href = current.image_url; dl.download = "post-" + post.id.slice(0, 8) + "-v" + current.version + ".png";
+    const label = el("div", "vlabel", "v" + current.version + " · " + tplName(current.template) + (asIs ? "" : " · " + current.ratio) + (current.instruction ? " · « " + current.instruction + " »" : ""));
+    const dl = el("a", "dl", "Télécharger l'image"); dl.href = current.image_url; dl.download = "post-" + post.id.slice(0, 8) + "-v" + current.version;
     card.append(img, label);
     if (current.reason) card.appendChild(el("div", "vreason", current.reason));
     card.appendChild(dl);
