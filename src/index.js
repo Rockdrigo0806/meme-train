@@ -75,6 +75,8 @@ async function route(request, env, url) {
   if (pathname === "/me/batch-requests" && m === "POST") return createBatchRequest(request, env);
   if (pathname === "/me/batch-requests" && m === "GET") return listBatchRequests(env, url, true);
   if (pathname === "/me/judgments" && m === "POST") return judge(request, env);
+  const redo = pathname.match(/^\/me\/items\/([\w-]+)\/redo$/);
+  if (redo && m === "POST") return redoItem(request, env, redo[1]);
   const chanMe = pathname.match(/^\/me\/judgments\/([\w-]+)\/channels$/);
   if (chanMe && m === "PUT") return changeChannels(request, env, chanMe[1]);
   if (pathname === "/me/settings" && m === "GET") return json({ quick_comments: await quickComments(env), channels: await channelList(env) });
@@ -188,13 +190,27 @@ async function createBatchRequest(request, env) {
   if (!body || (body.theme !== undefined && typeof body.theme !== "string")) throw new HttpError(400, "theme must be a string");
   const theme = (body.theme ?? "").trim();
   if (theme.length > 500) throw new HttpError(400, "theme must be at most 500 characters");
+  return insertBatchRequest(env, theme);
+}
+
+async function redoItem(request, env, itemId) {
+  const body = await readJson(request);
+  const instruction = typeof body?.instruction === "string" ? body.instruction.replace(/\s+/g, " ").trim() : "";
+  if (!instruction || instruction.length > 2000) throw new HttpError(400, "instruction must be 1 to 2000 characters");
+  const item = await env.DB.prepare("SELECT title FROM items WHERE id = ?").bind(itemId).first();
+  if (!item) throw new HttpError(404, "unknown item");
+  return insertBatchRequest(env, `Refaire « ${item.title || "mème sans titre"} » : ${instruction}`, itemId);
+}
+
+async function insertBatchRequest(env, theme, item_id = null) {
   const request_id = crypto.randomUUID();
   const requested_at = new Date().toISOString();
-  await env.DB.prepare("INSERT INTO batch_requests (id, theme, status, requested_at) VALUES (?, ?, 'pending', ?)").bind(request_id, theme, requested_at).run();
+  const inserted = await env.DB.prepare("INSERT INTO batch_requests (id, theme, status, requested_at, item_id) SELECT ?, ?, 'pending', ?, ? WHERE ? IS NULL OR NOT EXISTS (SELECT 1 FROM batch_requests WHERE item_id = ? AND status = 'pending')").bind(request_id, theme, requested_at, item_id, item_id, item_id).run();
+  if (!inserted.meta.changes) throw new HttpError(409, "redo already pending");
   let webhook = "off";
   if (env.BATCH_REQUEST_WEBHOOK_URL && env.BATCH_REQUEST_WEBHOOK_SECRET) {
     try {
-      const payload = JSON.stringify({ request_id, theme, requested_at });
+      const payload = JSON.stringify({ request_id, theme, requested_at, ...(item_id === null ? {} : { item_id, image_url: `https://${HOST}/api/img/${item_id}` }) });
       const encoder = new TextEncoder();
       const key = await crypto.subtle.importKey("raw", encoder.encode(env.BATCH_REQUEST_WEBHOOK_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
       const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(payload));
@@ -208,16 +224,16 @@ async function createBatchRequest(request, env) {
     }
   }
   await env.DB.prepare("UPDATE batch_requests SET webhook = ? WHERE id = ?").bind(webhook, request_id).run();
-  return json({ request_id, theme, status: "pending", requested_at, webhook }, 201);
+  return json({ request_id, theme, status: "pending", requested_at, webhook, ...(item_id === null ? {} : { item_id }) }, 201);
 }
 
 async function listBatchRequests(env, url, recent = false) {
   const status = url.searchParams.get("status");
   if (!recent && status !== null && !["pending", "fulfilled"].includes(status)) throw new HttpError(400, "invalid status");
-  const query = `SELECT id AS request_id, theme, status, requested_at, fulfilled_at, batch_id FROM batch_requests${!recent && status !== null ? " WHERE status = ?" : ""} ORDER BY requested_at ${recent ? "DESC" : "ASC"}, rowid ${recent ? "DESC" : "ASC"}${recent ? " LIMIT 10" : ""}`;
+  const query = `SELECT id AS request_id, theme, status, requested_at, fulfilled_at, batch_id, item_id FROM batch_requests${!recent && status !== null ? " WHERE status = ?" : ""} ORDER BY requested_at ${recent ? "DESC" : "ASC"}, rowid ${recent ? "DESC" : "ASC"}${recent ? " LIMIT 10" : ""}`;
   const statement = env.DB.prepare(query);
   const { results } = await (!recent && status !== null ? statement.bind(status) : statement).all();
-  return json({ requests: results });
+  return json({ requests: results.map(r => ({ ...r, image_url: r.item_id ? `https://${HOST}/api/img/${r.item_id}` : null })) });
 }
 
 async function listFeedback(env, url) {
@@ -252,7 +268,7 @@ async function deleteBatch(env, id) {
 async function pending(env) {
   const row = await env.DB.prepare(
     `SELECT COUNT(*) AS count, MIN(b.date) AS oldest_date FROM items i JOIN batches b ON b.id = i.batch_id
-     LEFT JOIN judgments j ON j.item_id = i.id WHERE j.item_id IS NULL`,
+     LEFT JOIN judgments j ON j.item_id = i.id WHERE j.item_id IS NULL AND NOT EXISTS (SELECT 1 FROM batch_requests r WHERE r.item_id = i.id)`,
   ).first();
   return json({ count: row.count, oldest_date: row.oldest_date });
 }
@@ -261,7 +277,7 @@ async function pending(env) {
 async function queue(env) {
   const { results } = await env.DB.prepare(
     `SELECT i.id, b.date, i.title, i.caption FROM items i JOIN batches b ON b.id = i.batch_id LEFT JOIN judgments j ON j.item_id = i.id
-     WHERE j.item_id IS NULL ORDER BY b.date, b.created_at, i.position`,
+     WHERE j.item_id IS NULL AND NOT EXISTS (SELECT 1 FROM batch_requests r WHERE r.item_id = i.id) ORDER BY b.date, b.created_at, i.position`,
   ).all();
   const { n } = await env.DB.prepare(
     `SELECT COUNT(DISTINCT j.item_id) AS n FROM judgments j JOIN judgment_channels jc ON jc.item_id = j.item_id AND jc.used_at IS NULL
@@ -276,7 +292,8 @@ async function toPost(env, url, forApi) {
   const channel = url.searchParams.get("channel");
   if (channel !== null && !(await channelList(env)).some((c) => c.id === channel)) throw new HttpError(400, "unknown channel");
   const { results } = await env.DB.prepare(
-    `SELECT i.id AS item_id, b.date, b.id AS batch_id, i.title, i.caption, i.source_url, i.lang, j.tags, j.comment, j.judged_at, jc.channel
+    `SELECT i.id AS item_id, b.date, b.id AS batch_id, i.title, i.caption, i.source_url, i.lang, j.tags, j.comment, j.judged_at, jc.channel,
+       (SELECT r.theme FROM batch_requests r WHERE r.item_id = i.id AND r.status = 'pending' LIMIT 1) AS redo
      FROM judgments j JOIN items i ON i.id = j.item_id JOIN batches b ON b.id = i.batch_id
      JOIN judgment_channels jc ON jc.item_id = j.item_id AND jc.used_at IS NULL JOIN channels c ON c.id = jc.channel
      WHERE j.verdict = 'funny_postable' ORDER BY j.judged_at, i.id, c.position`,

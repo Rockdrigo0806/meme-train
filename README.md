@@ -14,6 +14,7 @@ Source de la demande : https://github.com/Zacaria/agents-agora/issues/8
 ## En ligne
 
 - UI : https://meme-train.havesomecode.io (Cloudflare Access, `z@havesomecode.io` seulement). Les memes non swipés s'empilent, du plus ancien au plus récent. ← ça ne marche pas, → ça marche, coin ↗ ça marche + je le posterais, puis des pastilles de canaux (LinkedIn, X, cochées par défaut) pour en décocher d'un toucher ; l'onglet « À poster (n) » liste les memes ↗ pas encore utilisés, avec leurs canaux restants, un filtre par canal et un bouton Retirer par canal ; les canaux se modifient dans ⚙ Réglages (ajouter, renommer, retirer) ; commentaires types (⚙ pour les modifier) et texte libre optionnels. « Nouveau batch » permet de demander un lot avec un thème facultatif et de suivre les demandes. L'onglet « Posts (n) » montre les posts du copywriter avec leur visuel (voir « Posts et visuels ») ; le bouton de retour du widget havesome-feedback, en bas de page, sert à signaler un bug ou demander une amélioration.
+- Dans « Swiper » et « À poster », « Refaire la visu » transmet une consigne pour une nouvelle version ; elle reviendra à swiper. Le meme ↗ reste dans « À poster ».
 - Code : un Worker (`src/`), D1 `meme-train` (`migrations/`), R2 `meme-train` pour les images et les visuels (`visuals/<id>.png`).
 - Page : CSP stricte, seules origines tierces `https://havesome-feedback.havesomecode.io` (script et formulaire du widget, projet `meme-train` dans sa table `projects`) et `https://challenges.cloudflare.com` (Turnstile du formulaire). Les scripts de la page portent un nonce tiré à chaque réponse.
 
@@ -98,6 +99,7 @@ Memes dont le verdict actuel est `funny_postable` et qui ont encore au moins un 
 }
 ```
 
+- `redo` : thème de la demande de nouvelle version en attente pour ce meme, ou `null` ; le meme reste dans cette liste.
 - `channels` : les canaux sur lesquels il reste à poster ce meme (filtre `?channel=` ou non : toujours la liste complète des canaux restants). Les ids sont les slugs des canaux, `linkedin` et `x` au départ.
 - `lang` : langue de l'image d'origine (`fr`, `en` ou `null` si inconnue). `images` : l'image à utiliser sur chaque canal restant, dans la langue du canal ; `null` = version à envoyer avant le texte (route `image` ci-dessous).
 - `image_url` sert la copie R2 de l'image d'origine (avec le même jeton de service) ; `source_url` est l'URL d'origine, qu'Imgflip peut supprimer.
@@ -113,7 +115,7 @@ Les brouillons sont propres à chaque paire (meme, canal), avec un texte distinc
 
 ### `GET /api/pending` — combien de memes attendent Zacaria
 
-`200` : `{ "count": <n>, "oldest_date": "YYYY-MM-DD" | null }` : memes pas encore swipés, date du lot le plus ancien (`null` si `count` vaut 0). Lu toutes les 15 min par `scripts/pending_card.py` (voir « Carte Kanban »).
+`200` : `{ "count": <n>, "oldest_date": "YYYY-MM-DD" | null }` : memes pas encore swipés et sans demande de nouvelle version, date du lot le plus ancien (`null` si `count` vaut 0). Lu toutes les 15 min par `scripts/pending_card.py` (voir « Carte Kanban »).
 
 ### `POST /api/to-post/<item_id>/used` — marquer un meme utilisé
 
@@ -126,12 +128,16 @@ Supprime le lot, ses images R2 et ses jugements, sans modifier l'état de sa dem
 ### Demandes de lots
 
 - `POST /api/batch-requests` : `{ "theme": "angle facultatif" }` (chaîne facultative, espaces retirés, 500 caractères au plus). `201` : `{ "request_id", "theme", "status": "pending", "requested_at", "webhook": "sent|failed|off" }`. Un thème invalide donne `400`.
-- `GET /api/batch-requests?status=pending|fulfilled` : filtre facultatif ; sans filtre, toutes les demandes, de la plus ancienne à la plus récente. `400` pour un statut invalide. Réponse : `{ "requests": [{ "request_id", "theme", "status", "requested_at", "fulfilled_at", "batch_id" }] }`. Les deux derniers champs valent `null` avant livraison.
+- `GET /api/batch-requests?status=pending|fulfilled` : filtre facultatif ; sans filtre, toutes les demandes, de la plus ancienne à la plus récente. `400` pour un statut invalide. Réponse : `{ "requests": [{ "request_id", "theme", "status", "requested_at", "fulfilled_at", "batch_id", "item_id", "image_url" }] }`. `fulfilled_at` et `batch_id` valent `null` avant livraison ; `item_id` et `image_url` valent `null` pour un lot normal.
+- Une demande de nouvelle version pointe vers le meme d'origine par `item_id` et sa copie R2 par `image_url`. Comm & X répond avec UNE image via `POST /api/batches` et le `request_id`. L'ancien meme ne revient pas dans la file et ne reçoit pas de jugement par cette demande ; la nouvelle version arrive à swiper.
+- `POST /me/items/<item_id>/redo` : `{ "instruction": "ce qu'il faut changer" }` (espaces regroupés, 1 à 2000 caractères). `201` : même réponse qu'une demande de lot avec `item_id` ; `400` consigne invalide, `404` meme inconnu, `409` demande déjà en attente.
 - Envoyer le `request_id` avec le lot pour marquer la demande livrée.
 
 ### Webhook
 
 Renseigner les deux secrets `BATCH_REQUEST_WEBHOOK_URL` et `BATCH_REQUEST_WEBHOOK_SECRET` avec `wrangler secret put` (valeurs jamais dans le repo). Sans les deux, le webhook est désactivé. À chaque demande enregistrée, le Worker envoie un POST JSON avec le corps exact `{"request_id":"…","theme":"…","requested_at":"…"}` et deux en-têtes de même valeur : `X-Hub-Signature-256: sha256=<HMAC-SHA256 hex minuscule>` (celui que lit Comm & X) et `X-Meme-Train-Signature`, identique, gardé pour les autres consommateurs. Délai maximal : 5 s. Un échec ne bloque pas la demande ; son résultat (`sent`, `failed`, `off`) est conservé dans D1. Comm & X vérifie le HMAC sur les octets bruts du corps reçu avec le secret partagé, puis compare les signatures en temps constant.
+
+Pour une demande de nouvelle version seulement, le corps ajoute `item_id` et `image_url` après `requested_at`.
 
 ### Canaux (UI, derrière Access)
 
@@ -204,6 +210,7 @@ npm install
 npm test        # wrangler dev local + parcours complets (lot → file → swipe → feedback → à poster → canaux → suppression, posts → visuels → validation), gabarits et PNG, logique de la carte Kanban
 npm run dev     # UI locale sur http://localhost:8787 (contrôle Access sauté sur localhost seulement)
 npm run deploy  # migrations D1 distantes puis wrangler deploy (jeton Cloudflare requis)
+npm run deploy:preview  # idem vers https://meme-train-preview.havesomecode.io (même accès, base et images séparées, sans webhook)
 ```
 
 Le Worker vérifie lui-même le JWT Access (`Cf-Access-Jwt-Assertion`, audiences UI et API dans `wrangler.toml`) ; `workers.dev` est désactivé.
@@ -236,3 +243,4 @@ Le Worker vérifie lui-même le JWT Access (`Cf-Access-Jwt-Assertion`, audiences
 20. Valider un post dans meme-train crée (ou complète avec le PNG) le brouillon Buffer ; la programmation reste à la validation Pilotage puis au job J-7 (choix de l'agent).
 21. Les consignes libres sont traitées par un job cron agent séparé qui renvoie des données de gabarit, jamais une image générée (choix de l'agent).
 22. Le visuel d'un post est choisi par un agent (Claude, sans outil) d'après les swipes, commentaires et consignes de Zacaria ; mots-clés en secours ; corriger le texte d'un post validé le remet à valider (décision 26 de hermes-comm, 25 déc. 2026 ; détails : choix de l'agent).
+23. Bouton d'itération sur les memes pour demander une nouvelle version de l'image (Zacaria, 27 déc. 2026) ; réutilisation des demandes de lots (choix de l'agent).

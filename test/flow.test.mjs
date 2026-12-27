@@ -109,6 +109,49 @@ test("request flow and signed webhook", async () => {
   assert.equal((await fetch(BASE + '/api/batches/' + date, { method: 'DELETE' })).status, 200);
 });
 
+test("redo requests replace the swipe queue item and track postable memes", async () => {
+  const get = async path => (await fetch(BASE + path)).json();
+  const original = await post('/api/batches', { date: '2026-12-21', items: [{ image_url: IMAGE, title: 'Original' }, { image_url: IMAGE, title: 'À poster' }] });
+  assert.equal(original.status, 201);
+  const batch = await original.json(), [id, postable] = batch.items.map(i => i.id), made = [];
+  try {
+    assert.equal((await post('/me/judgments', { item_id: postable, verdict: 'funny_postable' })).status, 200);
+    const path = `/me/items/${id}/redo`;
+    assert.equal((await post(path, { instruction: '   ' })).status, 400);
+    assert.equal((await post('/me/items/unknown/redo', { instruction: 'ok' })).status, 404);
+    const response = await post(path, { instruction: '  plus   clair\n encore ' });
+    assert.equal(response.status, 201);
+    const request = await response.json();
+    assert.equal(request.item_id, id);
+    assert.equal(request.theme, 'Refaire « Original » : plus clair encore');
+    const image_url = `https://meme-train.havesomecode.io/api/img/${id}`;
+    assert.equal(received.at(-1).body, JSON.stringify({ request_id: request.request_id, theme: request.theme, requested_at: request.requested_at, item_id: id, image_url }));
+    assert.equal((await post(path, { instruction: 'encore' })).status, 409);
+    assert.ok(!(await get('/me/queue')).items.some(i => i.id === id));
+    assert.deepEqual(await get('/api/pending'), { count: 0, oldest_date: null });
+    assert.ok(!(await get('/api/feedback')).feedback.some(i => i.item_id === id));
+    const row = (await get('/api/batch-requests')).requests.find(r => r.request_id === request.request_id);
+    assert.equal(row.item_id, id); assert.equal(row.image_url, image_url);
+    const normal = (await get('/api/batch-requests')).requests.find(r => !r.item_id);
+    assert.equal(normal.image_url, null);
+    const delivered = await post('/api/batches', { date: '2026-12-21', request_id: request.request_id, items: [{ image_url: IMAGE, title: 'Version 2' }] });
+    assert.equal(delivered.status, 201);
+    const version = await delivered.json(); made.push(version.batch_id);
+    const queue = (await get('/me/queue')).items;
+    assert.ok(queue.some(i => i.id === version.items[0].id));
+    assert.ok(!queue.some(i => i.id === id));
+    const rp = await post(`/me/items/${postable}/redo`, { instruction: 'plus net' });
+    assert.equal(rp.status, 201);
+    const postRequest = await rp.json();
+    assert.equal((await get('/me/to-post')).items.find(i => i.item_id === postable).redo, postRequest.theme);
+    const result = await post('/api/batches', { date: '2026-12-21', request_id: postRequest.request_id, items: [{ image_url: IMAGE }] });
+    assert.equal(result.status, 201); made.push((await result.json()).batch_id);
+    assert.equal((await get('/me/to-post')).items.find(i => i.item_id === postable).redo, null);
+  } finally {
+    for (const batchId of [...made, batch.batch_id]) assert.equal((await fetch(BASE + `/api/batches/${batchId}`, { method: 'DELETE' })).status, 200);
+  }
+});
+
 test("failed webhook leaves the API request pending", async () => {
   hookStatus = 503;
   try {

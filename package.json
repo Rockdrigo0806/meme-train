@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "wrangler d1 migrations apply meme-train --local && wrangler dev --var ALLOW_NO_ACCESS:1 --local-upstream localhost:8787",
     "test": "node --test test/*.test.mjs",
-    "deploy": "wrangler d1 migrations apply meme-train --remote && wrangler deploy"
+    "deploy": "wrangler d1 migrations apply meme-train --remote && wrangler deploy --env=\"\"",
+    "deploy:preview": "wrangler d1 migrations apply meme-train-preview --remote --env preview && wrangler deploy --env preview"
   },
   "devDependencies": {
     "wrangler": "4.176.0"

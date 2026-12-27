@@ -27,3 +27,22 @@ bucket_name = "meme-train"
 type = "Data"
 globs = ["**/*.ttf"]
 fallthrough = false
+
+# Preview at meme-train-preview.havesomecode.io (own Access app, D1 and R2, no webhook): npm run deploy:preview
+[env.preview]
+routes = [{ pattern = "meme-train-preview.havesomecode.io", custom_domain = true }]
+
+[env.preview.vars]
+ACCESS_TEAM = "havesomecode.cloudflareaccess.com"
+ACCESS_AUD_UI = "713757ad22c370a2b87d17a8df9bbd974d79cb6181e1e7f5313626bf2eb633b8"
+ACCESS_AUD_API = "713757ad22c370a2b87d17a8df9bbd974d79cb6181e1e7f5313626bf2eb633b8"
+
+[[env.preview.d1_databases]]
+binding = "DB"
+database_name = "meme-train-preview"
+database_id = "cd0dfb82-c3db-4a10-9953-989dc13b6d14"
+migrations_dir = "migrations"
+
+[[env.preview.r2_buckets]]
+binding = "IMAGES"
+bucket_name = "meme-train-preview"

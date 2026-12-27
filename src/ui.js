@@ -46,6 +46,12 @@ export const UI_HTML = `<!doctype html>
   textarea { width:100%; margin:12px 0 10px; padding:10px 12px; border:1.5px solid var(--ink); border-radius:10px; background:#fffdf8;
     font:inherit; resize:none; height:52px; }
   .actions { display:grid; grid-template-columns: 1fr 1fr 1.3fr; gap:8px; }
+  #redo { grid-column:1 / -1; margin-right:52px; } /* clear of the feedback bubble */
+  #redo-status { padding-right:52px; color:var(--funny); font-size:14px; }
+  .row-item button, .row-item input { min-height:44px; }
+  .row-item .redo-form { display:flex; flex-direction:column; gap:6px; }
+  .row-item .redo-form[hidden] { display:none; }
+  .row-item input { width:100%; min-width:0; font:inherit; padding:8px; border:1.5px solid var(--ink); border-radius:10px; }
   button { font: 600 15px ui-sans-serif, system-ui, sans-serif; padding:12px 6px; border:1.5px solid var(--ink); border-radius:10px;
     background:#fffdf8; color:var(--ink); box-shadow: 2px 2px 0 var(--ink); }
   button:active { transform: translate(2px,2px); box-shadow:none; }
@@ -121,8 +127,10 @@ export const UI_HTML = `<!doctype html>
     <button class="nope" data-v="nope">← Ça ne marche pas</button>
     <button class="funny" data-v="funny">Ça marche →</button>
     <button class="post" data-v="funny_postable">↗ Ça marche, je le posterais</button>
+    <button id="redo" type="button">↻ Refaire la visu</button>
   </div>
 </div>
+<div id="redo-status" role="status"></div>
 <div id="err"></div>
 <div id="settings" hidden>
   <b>Réglages</b>
@@ -146,6 +154,7 @@ const controls = document.getElementById("controls");
 const comment = document.getElementById("comment");
 const progress = document.getElementById("progress");
 const err = document.getElementById("err");
+const redoStatus = document.getElementById("redo-status");
 const chips = document.getElementById("chips");
 const list = document.getElementById("list");
 const postn = document.getElementById("postn");
@@ -172,6 +181,7 @@ async function load() {
 function setPostCount(n) { postCount = n; postn.textContent = n; }
 
 async function showView(v) {
+  redoStatus.textContent = "";
   view = v;
   document.getElementById("tab-swipe").setAttribute("aria-pressed", String(v === "swipe"));
   document.getElementById("tab-post").setAttribute("aria-pressed", String(v === "post"));
@@ -225,6 +235,27 @@ async function loadPost() {
         err.textContent = ""; loadPost();
       };
       el.querySelector(".btns").appendChild(b);
+    }
+    if (it.redo) {
+      el.querySelector(".body").appendChild(document.createTextNode("Nouvelle version demandée : " + it.redo));
+    } else {
+      const again = document.createElement("button"); again.type = "button"; again.textContent = "Refaire la visu"; again.setAttribute("aria-expanded", "false");
+      const form = document.createElement("form"); form.className = "redo-form"; form.hidden = true;
+      const input = document.createElement("input"); input.type = "text"; input.maxLength = 2000; input.placeholder = "Ce qu'il faut changer dans l'image"; input.setAttribute("aria-label", input.placeholder);
+      const go = document.createElement("button"); go.type = "submit"; go.textContent = "Demander la nouvelle version";
+      again.onclick = () => { form.hidden = !form.hidden; again.setAttribute("aria-expanded", String(!form.hidden)); };
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        if (!input.value.trim()) { err.textContent = "Écris d'abord ce qu'il faut changer dans l'image."; input.focus(); return; }
+        go.disabled = true; go.textContent = "Envoi…"; err.textContent = "";
+        try {
+          const r = await fetch("/me/items/" + it.item_id + "/redo", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ instruction: input.value }) });
+          if (!r.ok) throw new Error(String(r.status));
+          await loadPost();
+        } catch (e) { err.textContent = "Demande non envoyée (" + e.message + "), réessaie."; }
+        finally { go.disabled = false; go.textContent = "Demander la nouvelle version"; }
+      };
+      form.append(input, go); el.querySelector(".btns").appendChild(again); el.querySelector(".body").appendChild(form);
     }
     list.appendChild(el);
   }
@@ -396,7 +427,7 @@ function render() {
   const top = cardEl(queue[0], false);
   stage.appendChild(top);
   const hint = document.createElement("div"); hint.className = "hint"; hint.textContent = "↗ posterais"; stage.appendChild(hint);
-  controls.hidden = false;
+  controls.hidden = view !== "swipe";
   drag(top);
 }
 
@@ -435,7 +466,7 @@ function drag(el) {
 
 async function decide(verdict, dx, dy) {
   if (busy || !queue.length) return;
-  busy = true; err.textContent = "";
+  busy = true; err.textContent = ""; redoStatus.textContent = "";
   const el = stage.querySelector(".card:not(.back)");
   const item = queue[0];
   const out = verdict === "nope" ? [-600, dy || 0] : verdict === "funny" ? [600, dy || 0] : [520, -700];
@@ -470,6 +501,22 @@ function drawChips() {
     chips.appendChild(b);
   }
 }
+
+document.getElementById("redo").onclick = async (e) => {
+  if (busy || !queue.length) return;
+  const instruction = [...picked, comment.value.trim()].filter(Boolean).join(" · ");
+  if (!instruction) { err.textContent = "Écris d'abord ce qu'il faut changer dans l'image."; comment.focus(); return; }
+  const button = e.currentTarget;
+  busy = true; button.disabled = true; button.textContent = "Envoi…"; err.textContent = ""; redoStatus.textContent = "";
+  try {
+    const r = await fetch("/me/items/" + queue[0].id + "/redo", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ instruction }) });
+    if (!r.ok) throw new Error(String(r.status));
+    queue.shift(); done++; comment.value = ""; picked.clear(); drawChips();
+    last = null; drawChanBar(); render();
+    redoStatus.textContent = "Nouvelle version demandée. Elle arrivera ici, à swiper.";
+  } catch (e) { err.textContent = "Demande non envoyée (" + e.message + "), réessaie."; }
+  finally { busy = false; button.disabled = false; button.textContent = "↻ Refaire la visu"; }
+};
 
 controls.addEventListener("click", (e) => {
   const b = e.target.closest("button");
