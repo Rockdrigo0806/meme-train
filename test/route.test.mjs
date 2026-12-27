@@ -133,6 +133,7 @@ test('Notion drafts, validated post and visual agent journey', async () => {
   assert.equal((await get('/api/posts')).posts.find(p => p.id === redo.id).visual_id, chosen.visual_id);
   const seen = JSON.parse(readFileSync(join(dir, 'claude-input.json'), 'utf8'));
   assert.equal(seen.post, 'À refaire');
+  assert.equal(seen.language, 'français');
   assert.deepEqual(seen.visual_feedback.map(f => f.instruction), ["mets l'agent à gauche et moi à droite"]);
   writeFileSync(join(dir, 'claude-output.json'), JSON.stringify({ is_error: false, structured_output: { template: 'meme', data: { image_item_id: 'inconnu' }, reason: 'Non' } }));
   await assert.rejects(run('choose-visual', redo.id), e => e.code === 1 && /meme non disponible/.test(e.stderr));
@@ -180,6 +181,11 @@ test('prepare downloads the channel image version', async () => {
   const batch = await created.json(), id = batch.items[0].id;
   try {
     await send('/me/judgments', { item_id: id, verdict: 'funny_postable' });
+    const draft = await (await send('/api/posts', { channel: 'x', text: 'Le post' })).json();
+    await assert.rejects(run('choose-visual', draft.id));
+    const seen = JSON.parse(readFileSync(join(dir, 'claude-input.json'), 'utf8'));
+    assert.equal(seen.language, 'celle de `post`, ou celle du mème repris');
+    assert.equal(seen.memes.find(m => m.image_item_id === id).lang, 'fr');
     assert.equal((await send(`/api/to-post/${id}/image`, { channel: 'x', image_url: image, lang: 'en' })).status, 200);
     assert.equal((await send(`/api/to-post/${id}/draft`, { channel: 'x', text: 'English draft' })).status, 200);
     const line = JSON.parse((await run('prepare')).trim());

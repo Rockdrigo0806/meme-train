@@ -119,7 +119,9 @@ test("service API edits, visual selection and validation", async () => {
   assert.equal(created.visual_id, created.visuals.at(-1).id);
   const selected = await (await send(`/api/posts/${post.id}/visual`, { visual_id: post.visual_id }, 'PUT')).json();
   assert.match(selected.image_url, /^https:\/\//);
-  assert.equal((await send(`/api/posts/${post.id}/visual`, { visual_id: null }, 'PUT')).status, 200);
+  const noVisual = await send(`/api/posts/${post.id}/visual`, { visual_id: null }, 'PUT');
+  assert.equal(noVisual.status, 200);
+  assert.equal((await noVisual.json()).visual_lang, null);
   assert.equal((await send(`/api/posts/${post.id}/validate`, { validated: true })).status, 200);
   const unchanged = await (await send(`/api/posts/${post.id}`, { text: ' test ' }, 'PUT')).json();
   assert.equal(unchanged.state, 'pending_buffer');
@@ -147,22 +149,36 @@ test("a validated meme becomes a post's visual without captions, and is used up 
 
 test("visual language is checked on submission and validation", async () => {
   const french = { template: "meme", data: { top: "Le recrutement", bottom: "Les équipes" } };
-  assert.equal((await send("/api/posts", { text: "hello", channel: "x", visuals: [french] })).status, 400);
-  const made = await send("/api/posts", { text: "hello", channel: "x", visuals: [{ template: "meme", data: { top: "The team", bottom: "The code" } }] });
+  const made = await send("/api/posts", { text: "hello", channel: "x", visuals: [french] });
   assert.equal(made.status, 201);
   const post = await made.json();
-  assert.equal((await send(`/me/posts/${post.id}/visuals`, { template: "meme", ratio: "16:9", instruction: "titre : Le recrutement de l'équipe" })).status, 201);
-  const refused = await send(`/me/posts/${post.id}/validate`, { validated: true });
-  assert.equal(refused.status, 409);
-  assert.match((await refused.json()).error, /visuel est en français/);
-  assert.equal((await send(`/me/posts/${post.id}/validate`, { validated: false })).status, 200);
-  await send(`/me/posts/${post.id}/visual`, { visual_id: post.visual_id }, "PUT");
+  assert.equal(post.visual_lang, "fr");
   assert.equal((await send(`/me/posts/${post.id}/validate`, { validated: true })).status, 200);
+
+  const english = { template: "meme", data: { top: "The team", bottom: "The code" } };
+  assert.equal((await send("/api/posts", { text: "bonjour", channel: "linkedin", visuals: [english] })).status, 400);
+  const linked = await (await send("/api/posts", { text: "bonjour", channel: "linkedin", visuals: [french] })).json();
+  assert.equal((await send(`/me/posts/${linked.id}/visuals`, { template: "meme", ratio: "4:5", instruction: "titre : The team and the code" })).status, 201);
+  const refused = await send(`/me/posts/${linked.id}/validate`, { validated: true });
+  assert.equal(refused.status, 409);
+  assert.match((await refused.json()).error, /visuel est en anglais/);
+  await send(`/me/posts/${linked.id}/visual`, { visual_id: linked.visual_id }, "PUT");
+  assert.equal((await send(`/me/posts/${linked.id}/validate`, { validated: true })).status, 200);
+
   const batch = await (await send("/api/batches", { date: "2026-11-29", items: [{ image_url: "https://i.imgflip.com/1ur9b0.jpg", lang: "fr" }] })).json();
   try {
-    const res = await send("/api/posts", { text: "hello", channel: "x", visuals: [{ template: "meme", data: { image_item_id: batch.items[0].id } }] });
-    assert.equal(res.status, 400);
-    assert.match((await res.json()).error, /no image in the language/);
+    const item = batch.items[0].id;
+    const res = await send("/api/posts", { text: "hello", channel: "x", visuals: [{ template: "meme", data: { image_item_id: item } }] });
+    assert.equal(res.status, 201);
+    const memePost = await res.json();
+    assert.equal(memePost.visual_lang, "fr");
+    assert.equal((await send(`/api/posts/${memePost.id}/validate`, { validated: true })).status, 200);
+    const bad = await send("/api/posts", { text: "hello", channel: "x", visuals: [{ template: "meme", data: { image_item_id: item, title: "The team" } }] });
+    assert.equal(bad.status, 400);
+    assert.match((await bad.json()).error, /no image in the language/);
+    const listed = (await get("/api/posts")).posts.find(p => p.id === memePost.id);
+    assert.equal(listed.visual_lang, "fr");
+    assert.ok(!("source_url" in listed) && !("lang" in listed) && !("item_source_url" in listed) && !("item_lang" in listed));
   } finally { await fetch(BASE + `/api/batches/${batch.batch_id}`, { method: "DELETE" }); }
 });
 

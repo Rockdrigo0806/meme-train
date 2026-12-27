@@ -355,7 +355,7 @@ async function saveDraft(request, env, id) {
   ).bind(id, channel).first();
   if (!existing) throw new HttpError(404, "no ↗ meme with this id for this channel");
   if (existing.draft_state === "in_buffer") throw new HttpError(409, "draft already in Buffer");
-  if (!(await imageKey(env, id, channel))) {
+  if (!(await imageKey(env, id, channelLang(channel)))) {
     const lang = imageLang(existing.source_url, existing.lang);
     throw new HttpError(422, `this meme's image ${lang ? `is in ${lang === "fr" ? "French" : "English"}` : "language unknown"}; ${channel} posts are in ${channelLang(channel) === "fr" ? "French" : "English"}: POST /api/to-post/${id}/image {channel, image_url} with the correct version first`);
   }

@@ -1,6 +1,6 @@
 // Copywriter posts and their Blueprint Sombre visuals (see README « Posts et visuels »).
 import { HttpError, json, readJson } from "./http.js";
-import { channelLang, dataLang, imageKey } from "./lang.js";
+import { dataLang, imageKey, imageLang } from "./lang.js";
 import { renderPng } from "./render.js";
 import { applyInstruction, buildSvg, extract, normalize, propose, RATIOS, ratioFor, TEMPLATES } from "./visuals.js";
 
@@ -168,9 +168,12 @@ export async function validatePost(request, env, postId, forApi = false) {
   if (!post) throw new HttpError(404, "unknown post");
   if (post.state === "in_buffer") throw new HttpError(409, "post is already in Buffer");
   if (body.validated && post.data) {
-    const data = JSON.parse(post.data), lang = dataLang(data), expected = channelLang(post.channel);
-    if ((lang && lang !== expected) || (data.image_item_id && !(await imageKey(env, data.image_item_id, post.channel)))) {
-      throw new HttpError(409, `le visuel est en ${expected === "en" ? "français" : "anglais"}, un post ${post.channel === "linkedin" ? "LinkedIn" : post.channel === "x" ? "X" : post.channel} est en ${expected === "en" ? "anglais" : "français"} : choisis ou demande une autre version`);
+    const data = JSON.parse(post.data), lang = dataLang(data);
+    if (post.channel === "linkedin" && lang === "en") {
+      throw new HttpError(409, "le visuel est en anglais, un post LinkedIn est en français : choisis ou demande une autre version");
+    }
+    if (data.image_item_id && !(await imageKey(env, data.image_item_id, visualImageLang(post.channel, data)))) {
+      throw new HttpError(409, post.channel === "linkedin" ? "le visuel est en anglais, un post LinkedIn est en français : choisis ou demande une autre version" : "le mème n'a pas d'image dans la langue du visuel : choisis ou demande une autre version");
     }
   }
   const now = new Date().toISOString();
@@ -214,6 +217,8 @@ async function knownChannel(env, channel) {
   return channel;
 }
 
+const visualImageLang = (channel, data) => channel === "linkedin" ? "fr" : dataLang(data);
+
 async function checkedVisual(env, v, where, defaultRatio, channel) {
   if (!v || !TEMPLATES.includes(v.template)) throw new HttpError(400, `${where}.template must be one of ${TEMPLATES.join(", ")}`);
   const ratio = v.ratio ?? defaultRatio;
@@ -223,14 +228,13 @@ async function checkedVisual(env, v, where, defaultRatio, channel) {
   if (data.image_item_id) {
     const item = await env.DB.prepare("SELECT content_type FROM items WHERE id = ?").bind(data.image_item_id).first();
     if (!item) throw new HttpError(400, `${where}.data.image_item_id not found or unsupported`);
-    const key = await imageKey(env, data.image_item_id, channel);
+    const key = await imageKey(env, data.image_item_id, visualImageLang(channel, data));
     if (!key && !["image/png", "image/jpeg"].includes(item.content_type)) throw new HttpError(400, `${where}.data.image_item_id not found or unsupported`);
     if (!key) throw new HttpError(400, `${where}.data.image_item_id has no image in the language of ${channel}`);
     const obj = await env.IMAGES.head(key);
     if (!obj || !["image/png", "image/jpeg"].includes(obj.httpMetadata?.contentType)) throw new HttpError(400, `${where}.data.image_item_id not found or unsupported`);
   }
-  const lang = dataLang(data);
-  if (lang && lang !== channelLang(channel)) throw new HttpError(400, `${where}.data is in ${lang === "fr" ? "French" : "English"}; ${channel} visuals are in ${channelLang(channel) === "fr" ? "French" : "English"}`);
+  if (channel === "linkedin" && dataLang(data) === "en") throw new HttpError(400, `${where}.data is in English; linkedin visuals are in French`);
   if (v.reason !== undefined && typeof v.reason !== "string") throw new HttpError(400, `${where}.reason must be a string`);
   const reason = v.reason === undefined ? null : v.reason.replace(/\s+/g, " ").trim();
   if (reason !== null && (!reason || reason.length > 200)) throw new HttpError(400, `${where}.reason must be 1 to 200 characters`);
@@ -251,7 +255,7 @@ async function addVisual(env, postId, { template, ratio, data, instruction = nul
 // The meme template can frame a meme already in R2 (PNG or JPEG), embedded so the render stays self-contained.
 async function memeImage(env, data, channel) {
   if (!data.image_item_id) return null;
-  const key = await imageKey(env, data.image_item_id, channel);
+  const key = await imageKey(env, data.image_item_id, visualImageLang(channel, data));
   const obj = key ? await env.IMAGES.get(key) : null;
   const type = obj?.httpMetadata?.contentType;
   if (!obj || !["image/png", "image/jpeg"].includes(type)) return null;
@@ -262,7 +266,7 @@ async function memeImage(env, data, channel) {
 }
 
 async function postView(env, id, forApi) {
-  const post = await env.DB.prepare("SELECT id, source_id, title, text, channel, state, visual_id, created_at, updated_at, validated_at FROM posts WHERE id = ?").bind(id).first();
+  const { item_source_url, item_lang, ...post } = await env.DB.prepare("SELECT p.id, p.source_id, p.title, p.text, p.channel, p.state, p.visual_id, p.created_at, p.updated_at, p.validated_at, i.source_url AS item_source_url, i.lang AS item_lang FROM posts p LEFT JOIN post_visuals v ON v.id = p.visual_id LEFT JOIN items i ON i.id = json_extract(v.data, '$.image_item_id') WHERE p.id = ?").bind(id).first();
   const { results: versions } = await env.DB.prepare(
     "SELECT id, version, template, ratio, data, instruction, origin, reason, created_at FROM post_visuals WHERE post_id = ? ORDER BY version",
   ).bind(id).all();
@@ -271,5 +275,7 @@ async function postView(env, id, forApi) {
   ).bind(id).all();
   const url = (v) => (forApi ? `https://${HOST}/api/visuals/${v}.png` : `/visuals/${v}.png`);
   const visuals = versions.map((v) => ({ ...v, data: JSON.parse(v.data), image_url: url(v.id) }));
-  return { ...post, image_url: post.visual_id ? url(post.visual_id) : null, visuals, requests };
+  const selected = visuals.find((v) => v.id === post.visual_id);
+  const visual_lang = selected ? dataLang(selected.data) ?? imageLang(item_source_url, item_lang) : null;
+  return { ...post, visual_lang, image_url: post.visual_id ? url(post.visual_id) : null, visuals, requests };
 }

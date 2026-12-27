@@ -154,9 +154,9 @@ def choose_visual(text, channel):
             selected = next((v for v in post["visuals"] if v["id"] == post["visual_id"]), None)
             if selected and selected["data"].get("image_item_id"):
                 excluded.add(selected["data"]["image_item_id"])
-    memes = [{"image_item_id": i["item_id"], "title": i["title"], "caption": i["caption"], "words": words(i["source_url"]), "comment": i["comment"]} for i in items if i["item_id"] not in excluded and i["images"].get(channel) is not None]
+    memes = [{"image_item_id": i["item_id"], "title": i["title"], "caption": i["caption"], "words": words(i["source_url"]), "comment": i["comment"], **({"lang": i["lang"]} if channel != "linkedin" else {})} for i in items if i["item_id"] not in excluded and (i["images"].get(channel) is not None if channel == "linkedin" else i["lang"] in ("fr", "en"))]
     payload = {
-        "channel": channel, "language": "français" if channel == "linkedin" else "English", "post": text, "templates": SCHEMAS,
+        "channel": channel, "language": "français" if channel == "linkedin" else "celle de `post`, ou celle du mème repris", "post": text, "templates": SCHEMAS,
         "judgments": [{**{k: f[k] for k in ("title", "caption", "verdict", "tags", "comment")}, "words": words(f["image_url"])} for f in feedback],
         "visual_feedback": [{"post_title": p["title"], "template": r["template"], "instruction": r["instruction"]} for r, p in sorted(((r, p) for p in posts for r in p["requests"]), key=lambda x: x[0]["requested_at"])],
         "memes": memes,

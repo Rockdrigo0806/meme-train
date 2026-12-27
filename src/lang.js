@@ -33,9 +33,8 @@ export function dataLang(data) {
   return textLang(values.join(" "));
 }
 
-export async function imageKey(env, itemId, channel) {
-  const lang = channelLang(channel);
+export async function imageKey(env, itemId, lang) {
   const row = await env.DB.prepare("SELECT i.source_url, i.lang, ii.lang AS version FROM items i LEFT JOIN item_images ii ON ii.item_id = i.id AND ii.lang = ? WHERE i.id = ?").bind(lang, itemId).first();
   if (!row) return null;
-  return row.version ? `${itemId}-${lang}` : imageLang(row.source_url, row.lang) === lang ? itemId : null;
+  return row.version ? `${itemId}-${lang}` : lang === null || imageLang(row.source_url, row.lang) === lang ? itemId : null;
 }
