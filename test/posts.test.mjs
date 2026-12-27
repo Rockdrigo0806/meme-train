@@ -50,6 +50,20 @@ test("a copywriter post arrives with its proposed visuals rendered as PNG", asyn
   assert.equal((await get("/me/queue")).posts_count, 1);
 });
 
+test("an external picture is the only visual and invalid images create no post", async () => {
+  const image_url = "https://i.imgflip.com/1ur9b0.jpg";
+  const body = { text: "Picture", channel: "x", image_url, source_id: "external-picture" };
+  const res = await send("/api/posts", body);
+  assert.equal(res.status, 201);
+  const post = await res.json();
+  assert.deepEqual(post.visuals.map(v => [v.template, v.ratio, v.origin, v.data]), [["meme", "16:9", "copywriter", {}]]);
+  assert.equal(post.visual_lang, null);
+  assert.equal((await fetch(BASE + new URL(post.image_url).pathname)).headers.get("content-type"), "image/jpeg");
+  assert.equal((await send("/api/posts", { ...body, source_id: "conflict", visuals: [] })).status, 400);
+  assert.equal((await send("/api/posts", { ...body, source_id: "not-image", image_url: "https://example.com/" })).status, 422);
+  assert.equal((await get("/api/posts")).posts.some(p => p.source_id === "not-image"), false);
+});
+
 test("the copywriter can give its own visual content, and bad input is refused", async () => {
   const own = await (await send("/api/posts", { text: "My pipeline", channel: "x", visuals: [{ template: "flow", data: { title: "My pipeline", steps: ["Idea", "Text", "Visual"] } }] })).json();
   assert.deepEqual(own.visuals.map((v) => [v.template, v.ratio, v.origin]), [["flow", "16:9", "copywriter"]]);

@@ -1,5 +1,5 @@
 // Copywriter posts and their Blueprint Sombre visuals (see README « Posts et visuels »).
-import { HttpError, json, readJson } from "./http.js";
+import { HttpError, json, readJson, downloadImage } from "./http.js";
 import { dataLang, imageKey, imageLang } from "./lang.js";
 import { renderPng } from "./render.js";
 import { applyInstruction, buildSvg, extract, normalize, propose, RATIOS, ratioFor, TEMPLATES } from "./visuals.js";
@@ -28,7 +28,14 @@ export async function createPost(request, env) {
     if (existing) return json(await postView(env, existing.id, true), 200);
   }
   let visuals;
-  if (body.visuals !== undefined) {
+  if (body.image_url !== undefined) {
+    if (body.visuals !== undefined) throw new HttpError(400, "image_url and visuals are mutually exclusive");
+    if (typeof body.image_url !== "string" || !/^https:\/\//.test(body.image_url)) throw new HttpError(400, "image_url must be an https URL");
+    try { if (new URL(body.image_url).protocol !== "https:") throw new Error(); } catch { throw new HttpError(400, "image_url must be an https URL"); }
+    const picture = await downloadImage(body.image_url, "image_url");
+    if (!["image/png", "image/jpeg", "image/gif", "image/webp"].includes(picture.type)) throw new HttpError(422, "image_url is not a supported image");
+    visuals = [{ template: "meme", ratio: ratioFor(channel), data: {}, picture }];
+  } else if (body.visuals !== undefined) {
     if (!Array.isArray(body.visuals) || body.visuals.length < 1 || body.visuals.length > 2) throw new HttpError(400, "visuals must hold 1 or 2 entries");
     visuals = await Promise.all(body.visuals.map((v, i) => checkedVisual(env, v, `visuals[${i}]`, ratioFor(channel), channel)));
   } else {
@@ -41,7 +48,7 @@ export async function createPost(request, env) {
     .bind(id, sourceId, body.title?.trim() || null, text, channel, now, now).run();
   let first = null;
   for (const v of visuals) {
-    const visualId = await addVisual(env, id, { ...v, origin: body.visuals ? (v.reason ? "agent" : "copywriter") : "auto" });
+    const visualId = await addVisual(env, id, { ...v, origin: body.image_url !== undefined ? "copywriter" : body.visuals ? (v.reason ? "agent" : "copywriter") : "auto" });
     first ??= visualId;
   }
   await env.DB.prepare("UPDATE posts SET visual_id = ? WHERE id = ?").bind(first, id).run();
@@ -131,7 +138,9 @@ export async function requestVisual(request, env, postId, forApi = false) {
   if (instruction.length > MAX_INSTRUCTION) throw new HttpError(400, `instruction must be at most ${MAX_INSTRUCTION} characters`);
 
   const current = post.visual_id ? await env.DB.prepare("SELECT template, data FROM post_visuals WHERE id = ?").bind(post.visual_id).first() : null;
-  let data = current?.template === body.template ? JSON.parse(current.data) : extract(body.template, post.text);
+  const kept = current?.template === body.template ? JSON.parse(current.data) : {};
+  // An external picture has no data of its own: a new version starts from the text.
+  let data = Object.keys(kept).length ? kept : extract(body.template, post.text);
   const applied = applyInstruction(body.template, data, instruction);
   data = applied.data;
   const visualId = await addVisual(env, postId, { template: body.template, ratio: body.ratio, data, instruction: instruction || null, origin: "zacaria" });
@@ -241,9 +250,9 @@ async function checkedVisual(env, v, where, defaultRatio, channel) {
   return { template: v.template, ratio, data, reason };
 }
 
-async function addVisual(env, postId, { template, ratio, data, instruction = null, reason = null, origin }) {
+async function addVisual(env, postId, { template, ratio, data, instruction = null, reason = null, origin, picture = null }) {
   const post = await env.DB.prepare("SELECT channel FROM posts WHERE id = ?").bind(postId).first();
-  const meme = await memeImage(env, data, post.channel);
+  const meme = picture || await memeImage(env, data, post.channel);
   // A meme picked without added words leaves as is: only words need the charter frame around it.
   const asIs = meme && !data.top && !data.bottom && !data.title;
   const { bytes, type } = asIs ? meme : { bytes: await renderPng(buildSvg(template, ratio, data, meme && dataUri(meme))), type: "image/png" };

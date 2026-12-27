@@ -1,13 +1,12 @@
 import { UI_HTML } from "./ui.js";
 import { channelLang, imageLang, imageKey } from "./lang.js";
-import { HttpError, json, readJson } from "./http.js";
+import { HttpError, json, readJson, downloadImage } from "./http.js";
 import {
   answerVisualRequest, createPost, listPosts, listVisualRequests, markPostInBuffer, postsCount, requestVisual, selectVisual, updateText, validatePost, visualPng,
 } from "./posts.js";
 
 const VERDICTS = ["nope", "funny", "funny_postable"];
 const MAX_ITEMS = 10;
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const HOST = "meme-train.havesomecode.io";
 const MAX_QUICK = 6;
 const MAX_QUICK_LEN = 80;
@@ -120,16 +119,6 @@ function page() {
   return new Response(UI_HTML.replaceAll("<script", `<script nonce="${nonce}"`), {
     headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": csp },
   });
-}
-
-async function downloadImage(url, label, sizeLabel = label) {
-  const res = await fetch(url, { headers: { "user-agent": "meme-train/1" } });
-  if (!res.ok) throw new HttpError(422, `${label} answered ${res.status}`);
-  const type = (res.headers.get("content-type") || "").split(";")[0].trim();
-  if (!type.startsWith("image/")) throw new HttpError(422, `${label} is not an image (${type || "no content-type"})`);
-  const bytes = await res.arrayBuffer();
-  if (bytes.byteLength > MAX_IMAGE_BYTES) throw new HttpError(422, `${sizeLabel} image is larger than 10 MB`);
-  return { bytes, type };
 }
 
 async function createBatch(request, env) {
@@ -599,4 +588,3 @@ function b64bytes(s) {
 function b64text(s) {
   return new TextDecoder().decode(b64bytes(s));
 }
-

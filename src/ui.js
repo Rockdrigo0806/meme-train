@@ -331,7 +331,7 @@ function postCard(post) {
   }
   const current = post.visuals.find((v) => v.id === post.visual_id);
   if (current) {
-    const d = current.data, asIs = d.image_item_id && !d.title && !d.top && !d.bottom;
+    const d = current.data, asIs = (d.image_item_id && !d.title && !d.top && !d.bottom) || !Object.keys(d).length;
     const img = el("img", "visual " + (current.ratio === "4:5" ? "r45" : "r169")); img.alt = "Visuel " + tplName(current.template); img.src = current.image_url;
     const label = el("div", "vlabel", "v" + current.version + " · " + tplName(current.template) + (asIs ? "" : " · " + current.ratio) + (current.instruction ? " · « " + current.instruction + " »" : ""));
     const dl = el("a", "dl", "Télécharger l'image"); dl.href = current.image_url; dl.download = "post-" + post.id.slice(0, 8) + "-v" + current.version;
