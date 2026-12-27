@@ -336,6 +336,8 @@ def prepare():
                 body, _ = meme("GET", urllib.parse.urlparse(post["image_url"]).path, raw=True)
                 IMG_DIR.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(body)
+            # Buffer adds an upload to the images already there, and step 1 may reuse an older draft of this post.
+            notes.append("Si le brouillon réutilisé a déjà une image, retire-la avant l'étape 2 : à l'étape 3 il ne doit en rester qu'une, image_path.")
         else:
             notes.append("Post sans visuel : saute l'étape 2 et ne vérifie pas d'image.")
         st["text"], st["visual_id"] = post["text"], post["visual_id"]
