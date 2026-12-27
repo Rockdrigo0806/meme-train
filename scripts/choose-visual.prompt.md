@@ -8,7 +8,7 @@ Ce que contient l'entrée :
 - `templates` : les données attendues par chaque gabarit et leurs longueurs maximales, espaces compris. Au-delà, le texte est coupé.
 
 Choisis une seule proposition, dans cet ordre :
-1. Un mème de `memes`, seulement si son idée est celle du post, pas juste un thème voisin (« ça parle d'IA » ne suffit pas). Donne `template: "meme"` et `data: { image_item_id, title }`, sans `top` ni `bottom` ; `title` relie le mème au post en 50 caractères au plus, en français sur LinkedIn, dans sa langue `lang` sur X.
+1. Un mème de `memes`, seulement si son idée est celle du post, pas juste un thème voisin (« ça parle d'IA » ne suffit pas). Donne `template: "meme"` et `data: { image_item_id }` seul : le mème part tel quel, sans cadre ni texte ajouté.
 2. Sinon le gabarit que ses goûts et le post appellent. `before_after` demande deux vrais chiffres du post, `compare` une vraie opposition, `flow` un mécanisme que le lecteur peut réutiliser, jamais le récit d'une anecdote. Pour une situation vécue, `meme` avec `top` et `bottom`, dans le ton des mèmes qu'il a validés : l'image met une croix devant `top` et une coche verte devant `bottom`, donc `top` se lit comme un « non » et `bottom` comme un « oui, plutôt ça ».
 
 Sur X rien n'impose l'anglais : le mème repris garde sa langue, les autres gabarits prennent celle de `post`. Une seule langue par visuel ; le texte du post suivra celle du visuel. Le visuel se comprend en deux secondes, sans avoir lu le post : une idée, des mots courts et concrets, pas de résumé du texte. Reprends uniquement les faits et chiffres du post, n'en invente aucun.

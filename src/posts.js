@@ -206,7 +206,7 @@ export async function postsCount(env) {
 export async function visualPng(env, id) {
   const obj = await env.IMAGES.get(`visuals/${id}.png`);
   if (!obj) return json({ error: "not_found" }, 404);
-  return new Response(obj.body, { headers: { "content-type": "image/png", "cache-control": "private, max-age=31536000, immutable" } });
+  return new Response(obj.body, { headers: { "content-type": obj.httpMetadata?.contentType || "image/png", "cache-control": "private, max-age=31536000, immutable" } });
 }
 
 // ---------- internals
@@ -243,23 +243,30 @@ async function checkedVisual(env, v, where, defaultRatio, channel) {
 
 async function addVisual(env, postId, { template, ratio, data, instruction = null, reason = null, origin }) {
   const post = await env.DB.prepare("SELECT channel FROM posts WHERE id = ?").bind(postId).first();
-  const png = await renderPng(buildSvg(template, ratio, data, await memeImage(env, data, post.channel)));
+  const meme = await memeImage(env, data, post.channel);
+  // A meme picked without added words leaves as is: only words need the charter frame around it.
+  const asIs = meme && !data.top && !data.bottom && !data.title;
+  const { bytes, type } = asIs ? meme : { bytes: await renderPng(buildSvg(template, ratio, data, meme && dataUri(meme))), type: "image/png" };
   const id = crypto.randomUUID();
-  await env.IMAGES.put(`visuals/${id}.png`, png, { httpMetadata: { contentType: "image/png" } });
+  await env.IMAGES.put(`visuals/${id}.png`, bytes, { httpMetadata: { contentType: type } });
   const { next } = await env.DB.prepare("SELECT COALESCE(MAX(version), 0) + 1 AS next FROM post_visuals WHERE post_id = ?").bind(postId).first();
   await env.DB.prepare("INSERT INTO post_visuals (id, post_id, version, template, ratio, data, instruction, origin, created_at, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
     .bind(id, postId, next, template, ratio, JSON.stringify(data), instruction, origin, new Date().toISOString(), reason).run();
   return id;
 }
 
-// The meme template can frame a meme already in R2 (PNG or JPEG), embedded so the render stays self-contained.
+// A meme already in R2 (PNG or JPEG), in the channel's language.
 async function memeImage(env, data, channel) {
   if (!data.image_item_id) return null;
   const key = await imageKey(env, data.image_item_id, visualImageLang(channel, data));
   const obj = key ? await env.IMAGES.get(key) : null;
   const type = obj?.httpMetadata?.contentType;
   if (!obj || !["image/png", "image/jpeg"].includes(type)) return null;
-  const bytes = new Uint8Array(await obj.arrayBuffer());
+  return { bytes: new Uint8Array(await obj.arrayBuffer()), type };
+}
+
+// Embedded in the SVG so the render stays self-contained.
+function dataUri({ bytes, type }) {
   let bin = "";
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return `data:${type};base64,${btoa(bin)}`;
