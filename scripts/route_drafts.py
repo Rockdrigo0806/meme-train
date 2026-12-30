@@ -31,6 +31,8 @@ ENV_FILE = Path(os.environ.get("HERMES_HOME", "~/.hermes")).expanduser() / ".env
 DATA_SOURCE = "64c011c4-76f2-4120-a92e-ca8c61616dc8"
 NOTION_API = os.environ.get("MEME_TRAIN_NOTION_API", "https://api.notion.com/v1").rstrip("/")
 SNAPSHOT = Path(os.environ.get("MEME_TRAIN_SNAPSHOT", "~/.hermes/pilotage/communications.json")).expanduser()
+PRIORITIES = Path(os.environ.get("HERMES_COMM_DATA_DIR") or (Path(os.environ.get("HERMES_HOME", "~/.hermes")).expanduser() / "plugin-data/hermes-comm")).expanduser() / "project-priorities.json"
+COMM_CONFIG = Path(os.environ.get("HERMES_COMM_CONFIG") or (Path(os.environ.get("HERMES_HOME", "~/.hermes")).expanduser() / "hermes-comm.yaml")).expanduser()
 SCHEMAS = {  # lengths mirror LIMITS in src/visuals.js
     "flow": '{ title (120), steps: 2 à 5 × ("texte" (48) | { label (48), detail (90) }) }',
     "before_after": "{ title (120), metric? (40), before: { value (16), label? (90) }, after: { value (16), label? (90) }, delta? (12) }",
@@ -185,47 +187,94 @@ def propose_visuals(text, channel):
         return None
 
 
-def sync_notion(state):
+def project_priorities():
+    try:
+        names = json.loads(PRIORITIES.read_text(encoding="utf-8"))
+        if not isinstance(names, list) or any(not isinstance(name, str) or not name.strip() for name in names) or len(set(names)) != len(names):
+            return {}
+        return {name: index for index, name in enumerate(names)}
+    except (OSError, UnicodeError, ValueError):
+        return {}
+
+
+def project_settings(ranks):
+    # shortcut: aliases require system PyYAML; use priority names alone when unavailable.
+    try:
+        result = subprocess.run(['/usr/bin/python3', '-I', '-c',
+            'import json,sys,yaml; print(json.dumps((yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}).get("projects", [])))',
+            str(COMM_CONFIG)], capture_output=True, text=True, check=True, timeout=5)
+        entries = json.loads(result.stdout)
+        if not isinstance(entries, list):
+            raise ValueError('invalid projects')
+        return [entry for entry in entries if isinstance(entry, dict) and isinstance(entry.get('name'), str)
+                and isinstance(entry.get('aliases', []), list) and all(isinstance(a, str) and a for a in entry.get('aliases', []))]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return [{'name': name} for name in ranks]
+
+
+def match_project(value, title, projects):
+    text = value or title
+    for entry in projects:
+        for name in [entry['name'], *entry.get('aliases', [])]:
+            if re.search(r'(?<!\w)' + re.escape(name) + r'(?!\w)', text or '', re.I):
+                return entry['name']
+    return value
+
+
+def page_project(page, projects):
+    props = page.get('properties', {})
+    value = (props.get('Project', {}).get('select') or {}).get('name')
+    return match_project(value, plain(props.get('Idea', {}).get('title', [])), projects)
+
+
+def sync_notion(state, ranks, projects):
     if "notion_since" not in state:
         state["notion_since"] = dt.datetime.now(dt.timezone.utc).isoformat()
         save(state)
     snapshot = json.loads(SNAPSHOT.read_text())
     sent = {(p.get("channel"), " ".join(p.get("text", "").split())) for p in snapshot["posts"]}  # any Buffer post, drafts included: validating would duplicate it
     sources = state.setdefault("posts_from_notion", {})
-    cursor = None
+    cursor, pages = None, []
     while True:
         body = {"filter": {"and": [{"property": "Stage", "select": {"equals": "Draft"}}, {"timestamp": "last_edited_time", "last_edited_time": {"on_or_after": state["notion_since"]}}]}, "page_size": 100}
         if cursor:
             body["start_cursor"] = cursor
         result = notion("POST", f"/data_sources/{DATA_SOURCE}/query", body)
-        for page in result["results"]:
-            title = plain(page["properties"]["Idea"]["title"])
-            if title.startswith("meme-train · "):
-                continue
-            for channel, text in extract_drafts(children(page["id"])).items():
-                source = f"notion:{page['id']}:{channel}"
-                if source in sources:
-                    continue
-                if not text or len(text) > 5000 or (channel, " ".join(text.split())) in sent:
-                    print(f"skip {source}: texte vide, trop long ou déjà dans Buffer", file=sys.stderr)
-                    continue
-                payload = {"text": text, "channel": channel, "title": title, "source_id": source}
-                choice = propose_visuals(text, channel)
-                if choice:
-                    payload["visuals"] = [choice]
-                try:
-                    post = meme("POST", "/api/posts", payload)
-                except urllib.error.HTTPError as exc:
-                    if exc.code != 400 or not choice:
-                        raise
-                    print("visuel refusé, reprise avec les mots-clés", file=sys.stderr)
-                    del payload["visuals"]
-                    post = meme("POST", "/api/posts", payload)
-                sources[source] = {"post_id": post["id"], "notion_url": page.get("url")}
-                save(state)
+        pages.extend(result["results"])
         if not result.get("has_more"):
             break
         cursor = result["next_cursor"]
+    for page in sorted(pages, key=lambda page: ranks.get(page_project(page, projects), len(ranks))):
+        project = page_project(page, projects)
+        for source, entry in sources.items():
+            if source.startswith(f"notion:{page['id']}:") and entry.get('project') != project:
+                entry['project'] = project
+                save(state)
+        title = plain(page["properties"]["Idea"]["title"])
+        if title.startswith("meme-train · "):
+            continue
+        for channel, text in extract_drafts(children(page["id"])).items():
+            source = f"notion:{page['id']}:{channel}"
+            if source in sources:
+                continue
+            if not text or len(text) > 5000 or (channel, " ".join(text.split())) in sent:
+                print(f"skip {source}: texte vide, trop long ou déjà dans Buffer", file=sys.stderr)
+                continue
+            payload = {"text": text, "channel": channel, "title": title, "source_id": source}
+            choice = propose_visuals(text, channel)
+            if choice:
+                payload["visuals"] = [choice]
+            try:
+                post = meme("POST", "/api/posts", payload)
+            except urllib.error.HTTPError as exc:
+                if exc.code != 400 or not choice:
+                    raise
+                print("visuel refusé, reprise avec les mots-clés", file=sys.stderr)
+                del payload["visuals"]
+                post = meme("POST", "/api/posts", payload)
+            sources[source] = {"post_id": post["id"], "notion_url": page.get("url"), "project": project}
+            save(state)
+    return {page['id'] for page in pages}
 
 
 def create_page(d, label, img_link):
@@ -259,95 +308,124 @@ def create_page(d, label, img_link):
 
 def prepare():
     state = load()
+    ranks = project_priorities()
+    projects = project_settings(ranks) if ranks else []
+    seen_pages = set()
     try:
-        sync_notion(state)
+        seen_pages = sync_notion(state, ranks, projects)
     except Exception as exc:
         print(f"Notion sync: {str(exc).replace(chr(10), ' ')}", file=sys.stderr)
     # Before any due_at is set: a date chosen while Buffer refuses calls would be past once it answers again.
     if SNAPSHOT.exists() and (json.loads(SNAPSHOT.read_text()).get("retry_at") or 0) > time.time():
         return
     out = []
-    for d in meme("GET", "/api/to-post/drafts?state=pending_buffer")["drafts"]:
-        if d["channel"] not in CHANNELS:
-            print(f"skip {d['item_id']}: channel {d['channel']} has no Buffer channel", file=sys.stderr)
-            continue
-        buffer_channel, label, hour = CHANNELS[d["channel"]]
-        key = f"{d['item_id']}:{d['channel']}"
-        if not d["image_url"]:
-            print(f"skip {key}: pas d'image dans la langue du canal", file=sys.stderr)
-            continue
-        image_path = urllib.parse.urlparse(d["image_url"]).path
-        image_key = image_path.rsplit("/", 1)[-1]
-        st = state.get(key)
-        if st and st.get("text") != d["text"]:
-            if st.get("buffer_post_id"):
-                print(f"skip {key}: already in Buffer {st['buffer_post_id']}, text changed after", file=sys.stderr)
+    drafts = meme("GET", "/api/to-post/drafts?state=pending_buffer")["drafts"]
+    posts = meme("GET", "/api/posts?state=pending_buffer")["posts"]
+    sources = state.get("posts_from_notion", {})
+    if ranks:
+        fetched = {}
+        for post in posts:
+            source = post.get('source_id') or ''
+            entry = sources.get(source)
+            parts = source.split(':')
+            if entry is None or entry.get('project') or len(parts) != 3 or parts[0] != 'notion' or not parts[1] or parts[1] in seen_pages:
                 continue
-            st = None  # Comm & X replaced the text before Buffer: new Notion page
-        if not st:
-            img_link = f"{ORIGIN}/img/{image_key}"  # Access-protected UI route: opens for Zacaria
-            page_id, page_url = create_page(d, label, img_link)
-            st = state[key] = {"item_id": d["item_id"], "channel": d["channel"], "text": d["text"], "notion_page_id": page_id, "notion_url": page_url}
-            save(state)
-        if st.get("buffer_post_id"):
-            continue  # Buffer done, only the in-buffer call failed: `done` again
-        if not st.get("image_path") or not Path(st["image_path"]).exists() or Path(st["image_path"]).stem != image_key:
-            body, ctype = meme("GET", image_path, raw=True)
-            IMG_DIR.mkdir(parents=True, exist_ok=True)
-            path = IMG_DIR / f"{image_key}.{EXT.get(ctype.split(';')[0], 'png')}"
-            path.write_bytes(body)
-            st["image_path"] = str(path)
-            save(state)
-        out.append({"kind": "meme", "done": f"python3 -I ~/repos/meme-train/scripts/route_drafts.py done {d['item_id']} {d['channel']} <buffer_post_id>", "item_id": d["item_id"], "channel": d["channel"], "buffer_channel_id": buffer_channel,
-                    "due_at": st.setdefault("due_at", due_at(hour)), "text": d["text"], "title": d["title"],
-                    "image_path": st["image_path"], "image_size": Path(st["image_path"]).stat().st_size,
-                    "notion_url": st["notion_url"]})
-    for post in meme("GET", "/api/posts?state=pending_buffer")["posts"]:
-        if post["channel"] not in CHANNELS:
-            continue
-        buffer_channel, label, hour = CHANNELS[post["channel"]]
-        st = state.setdefault(f"post:{post['id']}", {})
-        notes = []
-        if st.get("buffer_post_id") and "text" in st and "visual_id" in st and (st["text"] != post["text"] or st["visual_id"] != post["visual_id"]):
-            stale = st.pop("buffer_post_id")
-            st["stale_buffer_post_id"] = stale
-            save(state)
-        if st.get("stale_buffer_post_id"):
-            notes.append(f"Le brouillon Buffer {st['stale_buffer_post_id']} porte une ancienne version : signale-le dans ta réponse, à supprimer.")
-        if st.get("buffer_post_id"):
-            meme("POST", f"/api/posts/{post['id']}/in-buffer", {})
-            st["in_buffer_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-            save(state)
-            continue
-        if not st.get("notion_url"):
-            source = post.get("source_id") or ""
-            entry = state.get("posts_from_notion", {}).get(source, {})
-            if entry.get("notion_url"):
-                st["notion_url"] = entry["notion_url"]
-            elif source.startswith("notion:"):
-                st["notion_url"] = "https://www.notion.so/" + source.split(":")[1].replace("-", "")
-            else:
-                st["notion_page_id"], st["notion_url"] = create_page(post, label, f"{ORIGIN}/visuals/{post['visual_id']}.png" if post["visual_id"] else None)
-            save(state)
-        path = None
-        if post["visual_id"]:
-            name = f"post-{post['id']}-{post['visual_id']}"
-            path = next(IMG_DIR.glob(f"{name}.*"), None)
-            if not path:
-                body, ctype = meme("GET", urllib.parse.urlparse(post["image_url"]).path, raw=True)
+            page_id = parts[1]
+            if page_id not in fetched:
+                try:
+                    fetched[page_id] = page_project(notion('GET', f'/pages/{page_id}'), projects)
+                except Exception as exc:
+                    print(f"Notion project {page_id}: {str(exc).replace(chr(10), ' ')}", file=sys.stderr)
+                    fetched[page_id] = None
+            if fetched[page_id]:
+                entry['project'] = fetched[page_id]
+                save(state)
+    pending = [("meme", draft) for draft in drafts] + [("post", post) for post in posts]
+    pending.sort(key=lambda item: ranks.get(match_project(sources.get(item[1].get('source_id'), {}).get('project'), None, projects), len(ranks)))
+    for kind, item in pending:
+        if kind == "meme":
+            d = item
+            if d["channel"] not in CHANNELS:
+                print(f"skip {d['item_id']}: channel {d['channel']} has no Buffer channel", file=sys.stderr)
+                continue
+            buffer_channel, label, hour = CHANNELS[d["channel"]]
+            key = f"{d['item_id']}:{d['channel']}"
+            if not d["image_url"]:
+                print(f"skip {key}: pas d'image dans la langue du canal", file=sys.stderr)
+                continue
+            image_path = urllib.parse.urlparse(d["image_url"]).path
+            image_key = image_path.rsplit("/", 1)[-1]
+            st = state.get(key)
+            if st and st.get("text") != d["text"]:
+                if st.get("buffer_post_id"):
+                    print(f"skip {key}: already in Buffer {st['buffer_post_id']}, text changed after", file=sys.stderr)
+                    continue
+                st = None  # Comm & X replaced the text before Buffer: new Notion page
+            if not st:
+                img_link = f"{ORIGIN}/img/{image_key}"  # Access-protected UI route: opens for Zacaria
+                page_id, page_url = create_page(d, label, img_link)
+                st = state[key] = {"item_id": d["item_id"], "channel": d["channel"], "text": d["text"], "notion_page_id": page_id, "notion_url": page_url}
+                save(state)
+            if st.get("buffer_post_id"):
+                continue  # Buffer done, only the in-buffer call failed: `done` again
+            if not st.get("image_path") or not Path(st["image_path"]).exists() or Path(st["image_path"]).stem != image_key:
+                body, ctype = meme("GET", image_path, raw=True)
                 IMG_DIR.mkdir(parents=True, exist_ok=True)
-                path = IMG_DIR / f"{name}.{EXT.get(ctype.split(';')[0], 'png')}"
+                path = IMG_DIR / f"{image_key}.{EXT.get(ctype.split(';')[0], 'png')}"
                 path.write_bytes(body)
-            # Buffer adds an upload to the images already there, and step 1 may reuse an older draft of this post.
-            notes.append("Si le brouillon réutilisé a déjà une image, retire-la avant l'étape 2 : à l'étape 3 il ne doit en rester qu'une, image_path.")
+                st["image_path"] = str(path)
+                save(state)
+            out.append({"kind": "meme", "done": f"python3 -I ~/repos/meme-train/scripts/route_drafts.py done {d['item_id']} {d['channel']} <buffer_post_id>", "item_id": d["item_id"], "channel": d["channel"], "buffer_channel_id": buffer_channel,
+                        "due_at": st.setdefault("due_at", due_at(hour)), "text": d["text"], "title": d["title"],
+                        "image_path": st["image_path"], "image_size": Path(st["image_path"]).stat().st_size,
+                        "notion_url": st["notion_url"]})
         else:
-            notes.append("Post sans visuel : saute l'étape 2 et ne vérifie pas d'image.")
-        st["text"], st["visual_id"] = post["text"], post["visual_id"]
-        out.append({"kind": "post", "post_id": post["id"], "channel": post["channel"], "buffer_channel_id": buffer_channel,
-                    "due_at": st.setdefault("due_at", due_at(hour)), "text": post["text"], "title": post["title"],
-                    "image_path": str(path) if path else None, "image_size": path.stat().st_size if path else 0, "notion_url": st["notion_url"],
-                    **({"note": " ".join(notes)} if notes else {}),
-                    "done": f"python3 -I ~/repos/meme-train/scripts/route_drafts.py done-post {post['id']} <buffer_post_id>"})
+            post = item
+            if post["channel"] not in CHANNELS:
+                continue
+            buffer_channel, label, hour = CHANNELS[post["channel"]]
+            st = state.setdefault(f"post:{post['id']}", {})
+            notes = []
+            if st.get("buffer_post_id") and "text" in st and "visual_id" in st and (st["text"] != post["text"] or st["visual_id"] != post["visual_id"]):
+                stale = st.pop("buffer_post_id")
+                st["stale_buffer_post_id"] = stale
+                save(state)
+            if st.get("stale_buffer_post_id"):
+                notes.append(f"Le brouillon Buffer {st['stale_buffer_post_id']} porte une ancienne version : signale-le dans ta réponse, à supprimer.")
+            if st.get("buffer_post_id"):
+                meme("POST", f"/api/posts/{post['id']}/in-buffer", {})
+                st["in_buffer_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+                save(state)
+                continue
+            if not st.get("notion_url"):
+                source = post.get("source_id") or ""
+                entry = state.get("posts_from_notion", {}).get(source, {})
+                if entry.get("notion_url"):
+                    st["notion_url"] = entry["notion_url"]
+                elif source.startswith("notion:"):
+                    st["notion_url"] = "https://www.notion.so/" + source.split(":")[1].replace("-", "")
+                else:
+                    st["notion_page_id"], st["notion_url"] = create_page(post, label, f"{ORIGIN}/visuals/{post['visual_id']}.png" if post["visual_id"] else None)
+                save(state)
+            path = None
+            if post["visual_id"]:
+                name = f"post-{post['id']}-{post['visual_id']}"
+                path = next(IMG_DIR.glob(f"{name}.*"), None)
+                if not path:
+                    body, ctype = meme("GET", urllib.parse.urlparse(post["image_url"]).path, raw=True)
+                    IMG_DIR.mkdir(parents=True, exist_ok=True)
+                    path = IMG_DIR / f"{name}.{EXT.get(ctype.split(';')[0], 'png')}"
+                    path.write_bytes(body)
+                # Buffer adds an upload to the images already there, and step 1 may reuse an older draft of this post.
+                notes.append("Si le brouillon réutilisé a déjà une image, retire-la avant l'étape 2 : à l'étape 3 il ne doit en rester qu'une, image_path.")
+            else:
+                notes.append("Post sans visuel : saute l'étape 2 et ne vérifie pas d'image.")
+            st["text"], st["visual_id"] = post["text"], post["visual_id"]
+            out.append({"kind": "post", "post_id": post["id"], "channel": post["channel"], "buffer_channel_id": buffer_channel,
+                        "due_at": st.setdefault("due_at", due_at(hour)), "text": post["text"], "title": post["title"],
+                        "image_path": str(path) if path else None, "image_size": path.stat().st_size if path else 0, "notion_url": st["notion_url"],
+                        **({"note": " ".join(notes)} if notes else {}),
+                        "done": f"python3 -I ~/repos/meme-train/scripts/route_drafts.py done-post {post['id']} <buffer_post_id>"})
     save(state)
     for o in out:
         # The monitor wakes the agent only when this output changes: the date retries a failed draft once a day.
