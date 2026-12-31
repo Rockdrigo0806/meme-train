@@ -218,6 +218,18 @@ npm run deploy:preview  # idem vers https://meme-train-preview.havesomecode.io (
 
 Le Worker vérifie lui-même le JWT Access (`Cf-Access-Jwt-Assertion`, audiences UI et API dans `wrangler.toml`) ; `workers.dev` est désactivé.
 
+## Releases
+
+Publier une release avec les notes générées par GitHub :
+
+```sh
+gh release create <tag> --generate-notes
+```
+
+## Contributeurs
+
+[![Contributors](https://contrib.rocks/image?repo=Zacaria/meme-train)](https://github.com/Zacaria/meme-train/graphs/contributors)
+
 ## Decisions
 
 1. Repo public `Zacaria/meme-train` (Zacaria, 19 déc. 2026).
