@@ -7,9 +7,11 @@ export function textLang(text) {
   const words = (text || "").toLowerCase().replaceAll("’", "'").match(/[a-zà-öø-ÿœ]+/g) || [];
   let fr = 0, en = 0;
   for (const word of words) {
-    if (FR.has(word) || /[à-öø-ÿœ]/.test(word)) fr++;
+    if (FR.has(word)) fr++;
     if (EN.has(word)) en++;
   }
+  // Only use French accents as a fallback for short captions without known words.
+  if (!fr && !en && words.some(word => /[àâçéèêëîïôœùûüÿ]/.test(word))) return "fr";
   return fr === en ? null : fr > en ? "fr" : "en";
 }
 
